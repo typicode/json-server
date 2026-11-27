@@ -60,7 +60,15 @@ test("GET / lists each resource as a link", async () => {
   assert.match(html, /href="posts"/);
   assert.match(html, /href="comments"/);
   assert.match(html, /<h1><svg /);
-  assert.match(html, /rel="icon" type="image\/svg\+xml" href="data:image\/svg\+xml,/);
+});
+
+test("GET /favicon.ico serves the icon as SVG", async () => {
+  const { app } = serve(one);
+  const response = await app.request("/favicon.ico");
+
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("content-type"), "image/svg+xml");
+  assert.match(await response.text(), /^<svg /);
 });
 
 test("GET /:resource and /:resource/:id return 404 for what does not exist", async () => {

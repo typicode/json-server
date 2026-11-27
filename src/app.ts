@@ -10,7 +10,7 @@ import type { ContentfulStatusCode } from "hono/utils/http-status";
 
 import { JsonSource } from "./json_source.ts";
 import { listOf } from "./json_types.ts";
-import { faviconDataUri, wordmarkSvg } from "./logo.ts";
+import { faviconSvg, wordmarkSvg } from "./logo.ts";
 import { SqliteSource } from "./sqlite_source.ts";
 import type { SourceOptions } from "./source.ts";
 import { Store, StoreError } from "./store.ts";
@@ -128,6 +128,15 @@ export function createApp(
 
   app.get("/", (c) => c.html(homepageHtml(store.resources())));
 
+  // What a browser asks for by itself on every page, the JSON ones included. Under a prefix
+  // it asks the host app instead, so a mounted app has no icon.
+  app.get("/favicon.ico", (c) =>
+    c.body(faviconSvg, 200, {
+      "Content-Type": "image/svg+xml",
+      "Cache-Control": "max-age=86400",
+    }),
+  );
+
   app.query("/", limitBody, async (c) => {
     return c.json(store.query(await body(c, "application/sql")));
   });
@@ -200,7 +209,6 @@ function homepageHtml(resources: readonly string[]) {
       <head>
         <meta charset="utf-8" />
         <title>JSON Server</title>
-        <link rel="icon" type="image/svg+xml" href="${faviconDataUri}" />
         <style>
           body {
             font:
