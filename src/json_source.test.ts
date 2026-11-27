@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
 
@@ -314,6 +314,40 @@ test("a resource whose declared table has no id INTEGER PRIMARY KEY is refused",
   throwsDataset(
     () => new JsonSource(file),
     `${file}: posts: its table in ${schemaFile} is not a resource, give it an "id" INTEGER PRIMARY KEY column`,
+  );
+});
+
+test(
+  "a schema file that cannot be written is reported with its name and the reason",
+  { skip: process.getuid?.() === 0 },
+  () => {
+    const { file, schemaFile } = tempJson(blog);
+    const dir = path.dirname(file);
+    chmodSync(dir, 0o500);
+    try {
+      throwsDataset(
+        () => new JsonSource(file),
+        new RegExp(`^${RegExp.escape(schemaFile)}: cannot be written: EACCES`),
+      );
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+  },
+);
+
+test("a resource named as something else the schema file holds is refused", () => {
+  const { file, schemaFile } = tempJson(
+    { posts: [{ id: 1, title: "Hello" }], recent: [{ id: 1 }] },
+    `CREATE TABLE Posts (id INTEGER PRIMARY KEY, title TEXT);
+     CREATE VIEW recent AS SELECT * FROM Posts;`,
+  );
+  const hint = `in ${schemaFile} (names ignore case), rename one of them`;
+  throwsDataset(
+    () => new JsonSource(file),
+    [
+      `${file}: posts: table "posts" already exists ${hint}`,
+      `${file}: recent: view "recent" already exists ${hint}`,
+    ].join("\n"),
   );
 });
 

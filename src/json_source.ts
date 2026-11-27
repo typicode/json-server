@@ -113,7 +113,8 @@ export class JsonSource implements Source {
    * Builds a new database from the files' text and returns it with its schema, the
    * current one untouched. Appends the tables the data has and the schema file does not
    * to the schema file (created when missing); the `ddl` returned is the file's text
-   * after that. Throws `DatasetError` when the data does not parse or does not fit.
+   * after that. Throws `DatasetError` when the data does not parse or does not fit, or
+   * the schema file cannot be written.
    */
   #load(files: Files): Loaded {
     const data = parseJson(this.#file, files.data);
@@ -121,21 +122,21 @@ export class JsonSource implements Source {
     if (inferred.size === 0) return { db, schema, ...files };
 
     const tables = [...inferred].map(([r, s]) => `${createTableSql(r, s)};`).join("\n\n");
-    let ddl: string;
+    const created = files.ddl === null;
+    const ddl = created ? `${schemaHeader(this.#file)}\n${tables}\n` : `${files.ddl}\n${tables}\n`;
     try {
-      if (files.ddl === null) {
-        ddl = `${schemaHeader(this.#file)}\n${tables}\n`;
-        writeFileAtomically(this.#schemaFile, ddl);
-        this.#log(`created ${this.#schemaFile}`);
-      } else {
-        ddl = `${files.ddl}\n${tables}\n`;
-        appendFileSync(this.#schemaFile, `\n${tables}\n`);
-        const names = [...inferred.keys()].map((r) => `"${r}"`).join(", ");
-        this.#log(`added ${names} to ${this.#schemaFile}`);
-      }
+      if (created) writeFileAtomically(this.#schemaFile, ddl);
+      else appendFileSync(this.#schemaFile, `\n${tables}\n`);
     } catch (error) {
       db.close(); // nothing keeps it: the caller never gets it
-      throw error;
+      const reason = (error as Error).message;
+      throw new DatasetError(`${this.#schemaFile}: cannot be written: ${reason}`);
+    }
+    if (created) {
+      this.#log(`created ${this.#schemaFile}`);
+    } else {
+      const names = [...inferred.keys()].map((r) => `"${r}"`).join(", ");
+      this.#log(`added ${names} to ${this.#schemaFile}`);
     }
     return { db, schema, data: files.data, ddl };
   }
@@ -182,7 +183,17 @@ function build(
     if (errors.length > 0) throw fail(errors);
 
     const dataset = data as Dataset;
-    for (const [resource, schema] of inferred) db.exec(createTableSql(resource, schema));
+    // The name may be taken: a view, a virtual table, an index, a table in another case.
+    const taken: string[] = [];
+    for (const [resource, schema] of inferred) {
+      try {
+        db.exec(createTableSql(resource, schema));
+      } catch (error) {
+        const reason = `${(error as Error).message} in ${schemaFile}`;
+        taken.push(`${resource}: ${reason} (names ignore case), rename one of them`);
+      }
+    }
+    if (taken.length > 0) throw fail(taken);
     // The data's order, so a save keeps the file's; tables only the schema declares last.
     const all = new Map([...declared, ...inferred]);
     const schema = new Map([...Object.keys(dataset).map((r) => [r, all.get(r)!] as const), ...all]);
