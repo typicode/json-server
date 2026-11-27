@@ -1,20 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempDisposableSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
+import { status, tempDir, tempJson } from "./helpers.test.ts";
 import type { Dataset } from "./json_types.ts";
 import { JsonSource, schemaFileOf } from "./json_source.ts";
 import { DatasetError, type SourceOptions } from "./source.ts";
 import { SqliteSource } from "./sqlite_source.ts";
-import { Store, StoreError, type StoreErrorStatus } from "./store.ts";
-
-const status =
-  (code: StoreErrorStatus) =>
-  (error: unknown): boolean =>
-    error instanceof StoreError && error.status === code;
+import { Store, StoreError } from "./store.ts";
 
 /** A schema file declaring `comments` with `postId` referencing `posts`; `posts` is inferred. */
 const commentOnPost = `CREATE TABLE "comments" (
@@ -23,21 +18,12 @@ const commentOnPost = `CREATE TABLE "comments" (
   "postId" INTEGER REFERENCES "posts"("id")
 );`;
 
-const dirs: string[] = [];
-test.after(() => {
-  for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
-});
-
 function makeStore(
   dataset: Dataset,
   schema: string | null = null,
   options: SourceOptions = {},
 ): { store: Store; file: string } {
-  const dir = mkdtempSync(path.join(tmpdir(), "json-server-store-"));
-  dirs.push(dir);
-  const file = path.join(dir, "db.json");
-  writeFileSync(file, JSON.stringify(dataset));
-  if (schema !== null) writeFileSync(path.join(dir, "db.schema.sql"), schema);
+  const { file } = tempJson(dataset, schema ?? undefined);
   return { store: new Store(new JsonSource(file, options)), file };
 }
 
@@ -156,8 +142,8 @@ for (const { name, call, message } of notFoundCases) {
 
 test("a 404 names no resource when there is none", () => {
   // Only a SQLite file can have no resource: a JSON file needs one.
-  using dir = mkdtempDisposableSync(path.join(tmpdir(), "json-server-store-"));
-  const file = path.join(dir.path, "db.sqlite");
+  const dir = tempDir();
+  const file = path.join(dir, "db.sqlite");
   new DatabaseSync(file).close();
   const store = new Store(new SqliteSource(file));
   assert.throws(
@@ -413,11 +399,11 @@ test("query() runs the first statement only, and allows CTEs, recursive ones inc
 });
 
 test("JsonSource throws DatasetError on an invalid file", () => {
-  using dir = mkdtempDisposableSync(path.join(tmpdir(), "json-server-store-"));
-  const file = path.join(dir.path, "db.json");
+  const dir = tempDir();
+  const file = path.join(dir, "db.json");
   writeFileSync(file, "{ not json");
   assert.throws(() => new JsonSource(file), DatasetError);
-  assert.throws(() => new JsonSource(path.join(dir.path, "missing.json")), DatasetError);
+  assert.throws(() => new JsonSource(path.join(dir, "missing.json")), DatasetError);
 });
 
 test("writes are saved to the file before they return, and are not taken for edits", () => {

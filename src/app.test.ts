@@ -1,24 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import { createApp } from "./app.ts";
+import { tempJson } from "./helpers.test.ts";
 import { schemaFileOf } from "./json_source.ts";
 import type { ValidationError } from "./json_types.ts";
 
-const dirs: string[] = [];
-test.after(() => {
-  for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
-});
-
 /** Serves `dataset` from a temporary `db.json`. `lines` collects the log. */
 function serve(dataset: unknown) {
-  const dir = mkdtempSync(path.join(tmpdir(), "json-server-"));
-  dirs.push(dir);
-  const file = path.join(dir, "db.json");
-  writeFileSync(file, JSON.stringify(dataset));
+  const { file } = tempJson(dataset);
   const lines: string[] = [];
   const { app, store } = createApp(file, { log: (line) => lines.push(line) });
   return { app, store, file, lines };

@@ -1,42 +1,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import {
-  existsSync,
-  mkdtempDisposableSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { tmpdir } from "node:os";
 import path from "node:path";
 
+import { tempDir, tempJson } from "./helpers.test.ts";
 import type { Dataset } from "./json_types.ts";
 import type { ResourceSchema } from "./schema.ts";
 import { dumpDataset, JsonSource, schemaFileOf, writeFileAtomically } from "./json_source.ts";
 import { DatasetError, type SourceOptions } from "./source.ts";
 import { Store, StoreError } from "./store.ts";
 
-const dirs: string[] = [];
-test.after(() => {
-  for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
-});
-
-/** A temporary `db.json` holding `dataset`, with `schema` as `db.schema.sql` next to it when given. */
-function makeFiles(dataset: Dataset, schema?: string): { file: string; schemaFile: string } {
-  const dir = mkdtempSync(path.join(tmpdir(), "json-server-json-"));
-  dirs.push(dir);
-  const file = path.join(dir, "db.json");
-  writeFileSync(file, JSON.stringify(dataset));
-  const schemaFile = path.join(dir, "db.schema.sql");
-  if (schema !== undefined) writeFileSync(schemaFile, schema);
-  return { file, schemaFile };
-}
-
 function load(dataset: Dataset, schema?: string, options?: SourceOptions): Store {
-  return new Store(new JsonSource(makeFiles(dataset, schema).file, options));
+  return new Store(new JsonSource(tempJson(dataset, schema).file, options));
 }
 
 const throwsDataset = (fn: () => unknown, message: string | RegExp): void =>
@@ -59,7 +35,7 @@ test("schemaFileOf swaps the extension for .schema.sql in the same directory", (
 });
 
 test("the first load generates the schema file: tables, columns and types, no constraints", () => {
-  const { file, schemaFile } = makeFiles(blog);
+  const { file, schemaFile } = tempJson(blog);
   new JsonSource(file);
 
   assert.equal(
@@ -87,7 +63,7 @@ CREATE TABLE "comments" (
 });
 
 test("the generated schema file reads back to the same data and is not rewritten", () => {
-  const { file, schemaFile } = makeFiles(blog);
+  const { file, schemaFile } = tempJson(blog);
   new JsonSource(file);
   const generated = readFileSync(schemaFile, "utf8");
 
@@ -99,7 +75,7 @@ test("the generated schema file reads back to the same data and is not rewritten
 });
 
 test("an empty resource has no property: it takes {} and its columns come from the schema file", () => {
-  const { file, schemaFile } = makeFiles({ users: [], posts: blog.posts });
+  const { file, schemaFile } = tempJson({ users: [], posts: blog.posts });
   const store = new Store(new JsonSource(file));
   assert.deepEqual(store.list("users"), []);
   assert.match(
@@ -126,7 +102,7 @@ test("an empty resource has no property: it takes {} and its columns come from t
 
 test("a resource the schema file does not declare is inferred and appended to it", () => {
   const lines: string[] = [];
-  const { file, schemaFile } = makeFiles(blog);
+  const { file, schemaFile } = tempJson(blog);
   const store = new Store(new JsonSource(file, { log: (line) => lines.push(line) }));
   const generated = readFileSync(schemaFile, "utf8");
 
@@ -169,7 +145,7 @@ test("a property left out of a POST takes the column's DEFAULT, a PUT makes it n
 });
 
 test("the schema file may hold indexes, triggers, views and an FTS table, kept across reloads", () => {
-  const { file } = makeFiles(
+  const { file } = tempJson(
     { posts: [{ id: 1, title: "Hello", views: 1 }] },
     `CREATE TABLE "posts" (
        "id" INTEGER PRIMARY KEY,
@@ -230,7 +206,7 @@ test("rows may come in any order; a foreign key to a missing row is refused, nam
   );
   assert.equal(store.list("comments").length, 1);
 
-  const { file } = makeFiles({ comments: [{ id: 3, body: "Orphan", postId: 99 }] }, schema);
+  const { file } = tempJson({ comments: [{ id: 3, body: "Orphan", postId: 99 }] }, schema);
   throwsDataset(
     () => new JsonSource(file),
     `${file}: comments[0].postId: no row with id 99 in "posts"`,
@@ -238,7 +214,7 @@ test("rows may come in any order; a foreign key to a missing row is refused, nam
 });
 
 test("a dangling foreign key names the parent's own primary key; a composite one, the row", () => {
-  const { file } = makeFiles(
+  const { file } = tempJson(
     { posts: [{ id: 1, country: "xx", a: 1, b: 2 }] },
     `CREATE TABLE countries (code TEXT PRIMARY KEY);
      CREATE TABLE pairs (a REAL, b REAL, PRIMARY KEY (a, b));
@@ -255,7 +231,7 @@ test("a dangling foreign key names the parent's own primary key; a composite one
 });
 
 test("a dangling row the schema file put there, not the data, is reported on that file", () => {
-  const { file, schemaFile } = makeFiles(
+  const { file, schemaFile } = tempJson(
     { posts: [{ id: 1, title: "Hello" }] },
     `CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT);
      CREATE TABLE audit (id INTEGER PRIMARY KEY, postId INTEGER REFERENCES posts(id));
@@ -280,7 +256,7 @@ test("a declared table is the truth: its relation holds, its column order is kep
 });
 
 test("a table only the schema file declares is an empty resource, saved to the file", () => {
-  const { file } = makeFiles(blog, `CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT);`);
+  const { file } = tempJson(blog, `CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT);`);
   const store = new Store(new JsonSource(file));
 
   assert.deepEqual(store.resources(), ["comments", "posts", "tags"]);
@@ -295,7 +271,7 @@ test("a table only the schema file declares is an empty resource, saved to the f
 });
 
 test("a property that is not a column of its declared table is refused, with the column to add", () => {
-  const { file, schemaFile } = makeFiles(
+  const { file, schemaFile } = tempJson(
     { posts: [{ id: 1, title: "Hello", views: 3 }] },
     `CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT);`,
   );
@@ -307,7 +283,7 @@ test("a property that is not a column of its declared table is refused, with the
 });
 
 test("a value that does not fit its declared column type is refused", () => {
-  const { file, schemaFile } = makeFiles(
+  const { file, schemaFile } = tempJson(
     { posts: [{ id: 1, title: "Hello", draft: "no" }] },
     `CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT, draft BOOLEAN);`,
   );
@@ -318,7 +294,7 @@ test("a value that does not fit its declared column type is refused", () => {
 });
 
 test("a constraint of the declared table is enforced on load, naming the row", () => {
-  const { file } = makeFiles(
+  const { file } = tempJson(
     {
       posts: [
         { id: 1, title: "a" },
@@ -334,12 +310,12 @@ test("a constraint of the declared table is enforced on load, naming the row", (
 });
 
 test("invalid SQL in the schema file is reported with its name", () => {
-  const { file, schemaFile } = makeFiles(blog, `CREATE TABL posts (id INTEGER PRIMARY KEY);`);
+  const { file, schemaFile } = tempJson(blog, `CREATE TABL posts (id INTEGER PRIMARY KEY);`);
   throwsDataset(() => new JsonSource(file), new RegExp(`^${schemaFile}: .*syntax error`));
 });
 
 test("a resource whose declared table has no id INTEGER PRIMARY KEY is refused", () => {
-  const { file, schemaFile } = makeFiles(
+  const { file, schemaFile } = tempJson(
     { posts: [{ id: 1, title: "Hello" }] },
     `CREATE TABLE posts (id TEXT PRIMARY KEY, title TEXT);`,
   );
@@ -351,7 +327,7 @@ test("a resource whose declared table has no id INTEGER PRIMARY KEY is refused",
 
 test("an edit of the schema file is picked up by the next operation", () => {
   const lines: string[] = [];
-  const { file, schemaFile } = makeFiles(blog);
+  const { file, schemaFile } = tempJson(blog);
   const store = new Store(new JsonSource(file, { log: (line) => lines.push(line) }));
   assert.deepEqual(store.list("comments"), blog.comments);
 
@@ -369,7 +345,7 @@ test("an edit of the schema file is picked up by the next operation", () => {
 });
 
 test("a broken schema file edit makes every operation fail until fixed", () => {
-  const { file, schemaFile } = makeFiles(blog);
+  const { file, schemaFile } = tempJson(blog);
   const store = new Store(new JsonSource(file));
   const good = readFileSync(schemaFile, "utf8");
 
@@ -430,21 +406,21 @@ test("dumpDataset keeps schema order and converts values back to JSON types", ()
 });
 
 test("writeFileAtomically writes the content and leaves no temp file", () => {
-  using dir = mkdtempDisposableSync(path.join(tmpdir(), "json-server-"));
-  const file = path.join(dir.path, "db.json");
+  const dir = tempDir();
+  const file = path.join(dir, "db.json");
 
   writeFileAtomically(file, "one\n");
   assert.equal(readFileSync(file, "utf8"), "one\n");
-  assert.deepEqual(readdirSync(dir.path), ["db.json"]);
+  assert.deepEqual(readdirSync(dir), ["db.json"]);
 
   writeFileAtomically(file, "two\n");
   assert.equal(readFileSync(file, "utf8"), "two\n");
 });
 
 test("writeFileAtomically throws when the file cannot be written and leaves nothing behind", () => {
-  using dir = mkdtempDisposableSync(path.join(tmpdir(), "json-server-"));
-  const file = path.join(dir.path, "absent", "db.json");
+  const dir = tempDir();
+  const file = path.join(dir, "absent", "db.json");
 
   assert.throws(() => writeFileAtomically(file, ""), /ENOENT/);
-  assert.equal(existsSync(path.join(dir.path, "absent")), false);
+  assert.equal(existsSync(path.join(dir, "absent")), false);
 });

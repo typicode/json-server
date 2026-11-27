@@ -1,31 +1,19 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempDisposableSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { createApp } from "./app.ts";
+import { status, tempDir } from "./helpers.test.ts";
 import { JsonSource } from "./json_source.ts";
 import { DatasetError } from "./source.ts";
 import { SqliteSource } from "./sqlite_source.ts";
-import { Store, StoreError, type StoreErrorStatus } from "./store.ts";
-
-const status =
-  (code: StoreErrorStatus) =>
-  (error: unknown): boolean =>
-    error instanceof StoreError && error.status === code;
-
-const dirs: string[] = [];
-test.after(() => {
-  for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
-});
+import { Store, StoreError } from "./store.ts";
 
 /** A SQLite file with `ddl` applied, closed, ready to be opened by a source. */
 function makeDb(ddl: string): string {
-  const dir = mkdtempSync(path.join(tmpdir(), "json-server-sqlite-"));
-  dirs.push(dir);
-  const file = path.join(dir, "db.sqlite");
+  const file = path.join(tempDir(), "db.sqlite");
   using db = new DatabaseSync(file);
   db.exec(ddl);
   return file;
@@ -139,14 +127,14 @@ for (const { name, ddl, message } of invalidCases) {
 }
 
 test("SqliteSource does not create a missing file", () => {
-  using dir = mkdtempDisposableSync(path.join(tmpdir(), "json-server-sqlite-"));
-  const file = path.join(dir.path, "missing.sqlite");
+  const dir = tempDir();
+  const file = path.join(dir, "missing.sqlite");
   assert.throws(() => new SqliteSource(file), DatasetError);
 });
 
 test("SqliteSource rejects a file that is not a database, and says which files are JSON", () => {
-  using dir = mkdtempDisposableSync(path.join(tmpdir(), "json-server-sqlite-"));
-  const file = path.join(dir.path, "db.yaml");
+  const dir = tempDir();
+  const file = path.join(dir, "db.yaml");
   writeFileSync(file, "posts: []\n");
   assert.throws(
     () => new SqliteSource(file),
@@ -275,16 +263,16 @@ test("a CHECK failure from the table is a 400 carrying SQLite's message", () => 
 });
 
 test("JsonSource.export writes a database SqliteSource reads back identically", () => {
-  using dir = mkdtempDisposableSync(path.join(tmpdir(), "json-server-sqlite-"));
-  const json = path.join(dir.path, "db.json");
-  const target = path.join(dir.path, "out.sqlite");
+  const dir = tempDir();
+  const json = path.join(dir, "db.json");
+  const target = path.join(dir, "out.sqlite");
   const dataset = {
     posts: [{ id: 1, title: "Hello", draft: false, author: { name: "Ann" }, tags: ["a"] }],
     comments: [{ id: 1, body: "Nice", postId: 1 }],
   };
   writeFileSync(json, JSON.stringify(dataset));
   writeFileSync(
-    path.join(dir.path, "db.schema.sql"),
+    path.join(dir, "db.schema.sql"),
     `CREATE TABLE comments (id INTEGER PRIMARY KEY, body TEXT, postId INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE);`,
   );
   const source = new JsonSource(json);

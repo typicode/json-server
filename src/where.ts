@@ -89,7 +89,7 @@ export function parseQuery(input: URLSearchParams | ListParams, schema: Resource
   if (input instanceof URLSearchParams) fromParams(parsed, input, schema);
   else fromObject(parsed, input, schema);
   if (parsed.offset !== undefined && parsed.limit === undefined) {
-    parsed.errors.push({ field: "offset", message: 'requires "limit"' });
+    fail(parsed, "offset", 'requires "limit"');
   }
   return parsed;
 }
@@ -119,13 +119,16 @@ function replacementOf(key: string, schema: ResourceSchema): string {
   return OLD_PARAMS[key] ?? "where.<property>.<operator>, orderBy.<property>, limit or offset";
 }
 
-function fromParams(parsed: Parsed, params: URLSearchParams, schema: ResourceSchema): void {
-  const fail = (field: string, message: string) => parsed.errors.push({ field, message });
+/** Records a problem with the parameter `field`. */
+function fail(parsed: Parsed, field: string, message: string): void {
+  parsed.errors.push({ field, message });
+}
 
+function fromParams(parsed: Parsed, params: URLSearchParams, schema: ResourceSchema): void {
   for (const key of ["limit", "offset"] as const) {
     const raw = params.getAll(key);
-    if (raw.length > 1) fail(key, "must not be repeated");
-    else if (raw.length === 1) parsed[key] = paging(parsed, key, parseUnsigned(raw[0]!));
+    if (raw.length > 1) fail(parsed, key, "must not be repeated");
+    else if (raw.length === 1) parsed[key] = paging(parsed, key, canonicalNumber(raw[0]!));
   }
 
   for (const [key, raw] of params) {
@@ -133,19 +136,19 @@ function fromParams(parsed: Parsed, params: URLSearchParams, schema: ResourceSch
 
     if (key.startsWith("orderBy.")) {
       const parts = key.split(".");
-      if (parts.length !== 2) fail(key, "must be orderBy.<property>");
+      if (parts.length !== 2) fail(parsed, key, "must be orderBy.<property>");
       else addOrder(parsed, schema, key, parts[1]!, raw);
       continue;
     }
 
     if (!key.startsWith("where.")) {
-      fail(key, `unknown query parameter, use ${replacementOf(key, schema)}`);
+      fail(parsed, key, `unknown query parameter, use ${replacementOf(key, schema)}`);
       continue;
     }
 
     const where = parseWhereKey(key);
     if (where === undefined) {
-      fail(key, "must be where.<property>.<operator> or where.<property>.not.<operator>");
+      fail(parsed, key, "must be where.<property>.<operator> or where.<property>.not.<operator>");
       continue;
     }
     const { column, not, op } = where;
@@ -154,14 +157,14 @@ function fromParams(parsed: Parsed, params: URLSearchParams, schema: ResourceSch
 }
 
 function fromObject(parsed: Parsed, query: ListParams, schema: ResourceSchema): void {
-  const fail = (field: string, message: string) => parsed.errors.push({ field, message });
   const conditionMessage = "must be an object of operators, like { eq: value }";
 
   for (const key of Object.keys(query)) {
     if (["where", "orderBy", "limit", "offset"].includes(key)) continue;
     // A URL parameter name: the object nests what the URL joins with dots.
-    if (key.includes(".")) fail(key, "must be nested, like { where: { title: { eq: value } } }");
-    else fail(key, "unknown parameter, use where, orderBy, limit or offset");
+    if (key.includes("."))
+      fail(parsed, key, "must be nested, like { where: { title: { eq: value } } }");
+    else fail(parsed, key, "unknown parameter, use where, orderBy, limit or offset");
   }
   if (query.limit !== undefined) parsed.limit = paging(parsed, "limit", query.limit);
   if (query.offset !== undefined) parsed.offset = paging(parsed, "offset", query.offset);
@@ -169,7 +172,7 @@ function fromObject(parsed: Parsed, query: ListParams, schema: ResourceSchema): 
   for (const [column, condition] of Object.entries(query.where ?? {})) {
     const key = `where.${column}`;
     if (!isPlainObject(condition)) {
-      fail(key, conditionMessage);
+      fail(parsed, key, conditionMessage);
       continue;
     }
     for (const [op, value] of Object.entries(condition)) {
@@ -178,7 +181,7 @@ function fromObject(parsed: Parsed, query: ListParams, schema: ResourceSchema): 
           checkValue(op, type, value),
         );
       } else if (!isPlainObject(value)) {
-        fail(`${key}.not`, conditionMessage);
+        fail(parsed, `${key}.not`, conditionMessage);
       } else {
         for (const [notOp, notValue] of Object.entries(value)) {
           addFilter(parsed, schema, `${key}.not.${notOp}`, column, true, notOp, (op, type) =>
@@ -207,20 +210,23 @@ function addFilter(
   op: string,
   operand: (op: Operator, type: PropertyType) => Scalar[] | string,
 ): void {
-  const fail = (message: string) => parsed.errors.push({ field: key, message });
   const type = fieldType(column, schema);
   if (type === undefined) {
-    fail(unknownProperty(schema));
+    fail(parsed, key, unknownProperty(schema));
     return;
   }
   const allowed = OPERATORS.filter((candidate) => operatorAllowed(candidate, type));
   if (!isOperator(op)) {
-    fail(`unknown operator, use ${listOf(allowed)}`);
+    fail(parsed, key, `unknown operator, use ${listOf(allowed)}`);
   } else if (!allowed.includes(op)) {
-    fail(`operator "${op}" is not allowed on ${type} properties, use ${listOf(allowed)}`);
+    fail(
+      parsed,
+      key,
+      `operator "${op}" is not allowed on ${type} properties, use ${listOf(allowed)}`,
+    );
   } else {
     const values = operand(op, type);
-    if (typeof values === "string") fail(values);
+    if (typeof values === "string") fail(parsed, key, values);
     else parsed.filters.push({ column, not, op, values });
   }
 }
@@ -232,11 +238,10 @@ function addOrder(
   column: string,
   direction: unknown,
 ): void {
-  const fail = (message: string) => parsed.errors.push({ field: key, message });
-  if (fieldType(column, schema) === undefined) fail(unknownProperty(schema));
+  if (fieldType(column, schema) === undefined) fail(parsed, key, unknownProperty(schema));
   else if (direction === "asc") parsed.orderBy.push({ column, direction: "ASC" });
   else if (direction === "desc") parsed.orderBy.push({ column, direction: "DESC" });
-  else fail("must be asc or desc");
+  else fail(parsed, key, "must be asc or desc");
 }
 
 /** `limit` or `offset` when it is an integer of at least 1 or 0, else `undefined` and its error. */
@@ -244,7 +249,7 @@ function paging(parsed: Parsed, key: "limit" | "offset", n: unknown): number | u
   const min = key === "limit" ? 1 : 0;
   if (typeof n === "number" && Number.isSafeInteger(n) && n >= min) return n;
   const message = min > 0 ? "must be a positive integer" : "must be a non-negative integer";
-  parsed.errors.push({ field: key, message });
+  fail(parsed, key, message);
   return undefined;
 }
 
@@ -309,16 +314,21 @@ function operatorAllowed(op: Operator, type: PropertyType): boolean {
   return type === "string" || type === "number";
 }
 
-function parseUnsigned(value: string): number | undefined {
+/** The number `value` writes in its canonical form (`10`, not `010` or `1e1`); `paging` checks its range. */
+function canonicalNumber(value: string): number | undefined {
   const n = Number(value);
-  if (!Number.isSafeInteger(n) || n < 0 || String(n) !== value) return undefined;
-  return n;
+  return String(n) === value ? n : undefined;
+}
+
+/** A `like` operand as a SQL pattern: `*` is the wildcard. */
+function likePattern(value: string): string {
+  return value.replaceAll("*", "%");
 }
 
 /** Parses a filter operand. A string is the error message for the parameter. */
 function parseValue(op: Operator, type: PropertyType, raw: string): Scalar[] | string {
   if (op === "is") return raw === "null" ? [null] : "must be null";
-  if (op === "like") return [raw.replaceAll("*", "%")];
+  if (op === "like") return [likePattern(raw)];
   if (op === "in") return parseIn(type, raw);
   if (op === "has") return parseItem(raw);
 
@@ -329,8 +339,7 @@ function parseValue(op: Operator, type: PropertyType, raw: string): Scalar[] | s
 /** Checks a filter operand of a `ListParams`. A string is the error message for the parameter. */
 function checkValue(op: Operator, type: PropertyType, value: unknown): Scalar[] | string {
   if (op === "is") return value === null ? [null] : "must be null";
-  if (op === "like")
-    return typeof value === "string" ? [value.replaceAll("*", "%")] : "must be a string";
+  if (op === "like") return typeof value === "string" ? [likePattern(value)] : "must be a string";
   if (op === "has") {
     const item = valueType(value);
     return item === "string" || item === "number" || item === "boolean"
