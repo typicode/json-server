@@ -111,6 +111,17 @@ const invalidCases = [
     message:
       'posts.data: unsupported column type "BLOB", use TEXT, REAL, INTEGER, BOOLEAN, JSON or ARRAY',
   },
+  {
+    name: "a resource whose name is not an identifier",
+    ddl: 'CREATE TABLE "<b>posts" (id INTEGER PRIMARY KEY, title TEXT)',
+    message: '"<b>posts": invalid table name, use letters, digits and _, not starting with a digit',
+  },
+  {
+    name: "a column whose name is not an identifier",
+    ddl: 'CREATE TABLE posts (id INTEGER PRIMARY KEY, "a""b" TEXT)',
+    message:
+      'posts["a\\"b"]: invalid column name, use letters, digits and _, not starting with a digit',
+  },
 ];
 for (const { name, ddl, message } of invalidCases) {
   test(`SqliteSource rejects ${name}`, () => {
@@ -178,7 +189,6 @@ test("NOT NULL and UNIQUE constraints of the table become 400 and 409 on the col
     (error: unknown) =>
       error instanceof StoreError &&
       error.status === 400 &&
-      error.status === 400 &&
       error.errors[0]?.field === "title" &&
       error.errors[0].message === "must not be null",
   );
@@ -186,7 +196,6 @@ test("NOT NULL and UNIQUE constraints of the table become 400 and 409 on the col
     () => store.create("posts", { ...post, title: "Dup" }),
     (error: unknown) =>
       error instanceof StoreError &&
-      error.status === 409 &&
       error.status === 409 &&
       error.errors[0]?.field === "slug" &&
       error.errors[0].message === "must be unique",
@@ -208,6 +217,26 @@ test("a migration run elsewhere is picked up by the next operation", () => {
   assert.deepEqual(store.resources(), ["posts", "tags"]);
   const created = store.create("posts", { title: "x", published: true });
   assert.equal(created.published, true);
+});
+
+test("a migration the schema cannot map is a 503 with the reason, logged, until it is fixed", () => {
+  const file = makeDb("CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT)");
+  const lines: string[] = [];
+  const store = new Store(new SqliteSource(file, { log: (line) => lines.push(line) }));
+  using migration = new DatabaseSync(file);
+  migration.exec("ALTER TABLE posts ADD COLUMN data BLOB");
+
+  const reason = `${file}: posts.data: unsupported column type "BLOB", use TEXT, REAL, INTEGER, BOOLEAN, JSON or ARRAY`;
+  for (const operation of [() => store.resources(), () => store.create("posts", {})]) {
+    assert.throws(operation, {
+      status: 503,
+      errors: [{ message: `${file} is not usable, fix it and retry: ${reason}` }],
+    });
+  }
+  assert.deepEqual(lines, [`${file} is not usable: ${reason}`, `${file} is not usable: ${reason}`]);
+
+  migration.exec("ALTER TABLE posts DROP COLUMN data");
+  assert.deepEqual(store.resources(), ["posts"]);
 });
 
 test("createApp serves a SQLite file", async () => {
@@ -234,7 +263,6 @@ test("a CHECK failure from the table is a 400 carrying SQLite's message", () => 
     () => store.create("posts", { views: -1 }),
     (error: unknown) =>
       error instanceof StoreError &&
-      error.status === 400 &&
       error.status === 400 &&
       error.errors[0]?.message === "CHECK constraint failed: views >= 0",
   );

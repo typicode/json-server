@@ -1,10 +1,4 @@
-import {
-  NAME_PATTERN,
-  isPlainObject,
-  listOf,
-  valueType,
-  type ValidationError,
-} from "./json_types.ts";
+import { isPlainObject, listOf, valueType, type ValidationError } from "./json_types.ts";
 import type { PropertyType, ResourceSchema } from "./schema.ts";
 import { toSqlValue, type SqlValue } from "./sql.ts";
 
@@ -24,10 +18,10 @@ const SQL_OP: Record<Exclude<Operator, "in" | "has">, string> = {
   is: "IS",
 };
 
-type Scalar = boolean | number | string | null;
-
 /** A value a filter compares a property to. */
 type Value = string | number | boolean;
+
+type Scalar = Value | null;
 
 /**
  * The conditions on one property, all of which a row must meet. In a URL, each one is a
@@ -119,7 +113,7 @@ const OLD_PARAMS: Record<string, string> = {
  */
 function replacementOf(key: string, schema: ResourceSchema): string {
   const [property = "", op = "eq", ...rest] = key.split(":");
-  if (schema.has(property) && OPERATORS.includes(op as Operator) && rest.length === 0) {
+  if (schema.has(property) && isOperator(op) && rest.length === 0) {
     return `where.${property}.${op}`;
   }
   return OLD_PARAMS[key] ?? "where.<property>.<operator>, orderBy.<property>, limit or offset";
@@ -294,16 +288,14 @@ export function selectSql(
 }
 
 function unknownProperty(schema: ResourceSchema): string {
-  const names = ["id", ...schema.keys()].filter((name) => NAME_PATTERN.test(name));
-  return `unknown property, use ${listOf(names)}`;
+  return `unknown property, use ${listOf(["id", ...schema.keys()])}`;
 }
 
 /**
- * The column's type, or undefined when the parameter cannot name it. Only an identifier can:
- * the column is interpolated into the SQL, and a SQLite file may have a column named `a"b`.
+ * The column's type, or undefined when the resource has no such column. The column is
+ * interpolated into the SQL: a column of the schema is an identifier (`readSchema`).
  */
 function fieldType(column: string, schema: ResourceSchema): PropertyType | undefined {
-  if (!NAME_PATTERN.test(column)) return undefined;
   if (column === "id") return "number";
   return schema.get(column);
 }
@@ -363,10 +355,7 @@ function checkScalar(type: PropertyType, value: unknown): string | undefined {
   return undefined;
 }
 
-function parseScalar(
-  type: PropertyType,
-  raw: string,
-): { value: boolean | number | string } | string {
+function parseScalar(type: PropertyType, raw: string): { value: Value } | string {
   if (type === "boolean") {
     if (raw === "true") return { value: true };
     if (raw === "false") return { value: false };

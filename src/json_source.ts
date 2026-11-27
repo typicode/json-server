@@ -5,10 +5,16 @@ import type { DatabaseSync } from "node:sqlite";
 import { open } from "./db.ts";
 import { validateDataset } from "./validate.ts";
 import type { Dataset, JsonObject } from "./json_types.ts";
-import { readSchema, tableNames, type ResourceSchema } from "./schema.ts";
-import { DatasetError, type Source, type SourceOptions } from "./source.ts";
-import { createTableSql, fromSqlRow, insertRowSql, resourceColumns, toSqlValue } from "./sql.ts";
-import { noRow, StoreError } from "./store.ts";
+import { foreignKeys, readSchema, tableNames, type ResourceSchema } from "./schema.ts";
+import { DatasetError, unusable, type Source, type SourceOptions } from "./source.ts";
+import {
+  createTableSql,
+  fromSqlRow,
+  insertRowSql,
+  noRow,
+  resourceColumns,
+  toSqlValue,
+} from "./sql.ts";
 
 /** The schema file that goes with a JSON file: same directory and name, `.schema.sql` extension. */
 export function schemaFileOf(file: string): string {
@@ -19,35 +25,33 @@ export function schemaFileOf(file: string): string {
 /**
  * A JSON file mirrored into an in-memory SQLite connection, its tables declared by the
  * `.schema.sql` file next to it (`schemaFileOf`), which JSON Server creates and appends to but
- * never edits. `sync` reloads when either file changed, and throws a 503 `StoreError`
+ * never edits. `sync` reloads when either file changed, and throws a `DatasetError`
  * as long as they fail to load. `persist` writes the dataset back to the JSON file.
  */
 export class JsonSource implements Source {
-  #db: DatabaseSync;
   readonly #file: string;
   readonly #schemaFile: string;
   readonly #log: (line: string) => void;
-  #schema: Map<string, ResourceSchema> = new Map();
-  // The text of both files as last loaded or written; `sync` rereads them and treats any
-  // difference as an edit to reload.
-  #loaded: Files;
+  // The connection, its schema and the text of both files as last loaded or written,
+  // replaced together at a reload. `sync` rereads the files and treats any difference as
+  // an edit to reload.
+  #current: Loaded;
 
   /** Throws `DatasetError` when the files cannot be loaded. */
   constructor(file: string, { log = () => {} }: SourceOptions = {}) {
     this.#file = file;
     this.#schemaFile = schemaFileOf(file);
     this.#log = log;
-    this.#loaded = this.#readFiles();
-    this.#db = this.#load(this.#loaded);
+    this.#current = this.#load(this.#readFiles());
   }
 
   /** The current connection: a reload opens a new one, so read it when needed rather than keeping it. */
   get db(): DatabaseSync {
-    return this.#db;
+    return this.#current.db;
   }
 
   schema(): Map<string, ResourceSchema> {
-    return this.#schema;
+    return this.#current.schema;
   }
 
   /**
@@ -58,23 +62,18 @@ export class JsonSource implements Source {
    */
   sync(): void {
     try {
-      const current = this.#readFiles();
+      const files = this.#readFiles();
       const changed: string[] = [];
-      if (current.data !== this.#loaded.data) changed.push(this.#file);
-      if (current.ddl !== this.#loaded.ddl) changed.push(this.#schemaFile);
+      if (files.data !== this.#current.data) changed.push(this.#file);
+      if (files.ddl !== this.#current.ddl) changed.push(this.#schemaFile);
       if (changed.length === 0) return;
 
-      const db = this.#load(current);
-      this.#db.close();
-      this.#db = db;
-      this.#loaded = current;
+      const next = this.#load(files);
+      this.#current.db.close();
+      this.#current = next;
       this.#log(`reloaded ${changed.join(", ")}`);
     } catch (error) {
-      if (!(error instanceof DatasetError)) throw error;
-      this.#log(`${this.#file} is not usable: ${error.message}`);
-      throw new StoreError(503, [
-        { message: `${this.#file} is not usable, fix it and retry: ${error.message}` },
-      ]);
+      throw unusable(this.#file, error, this.#log);
     }
   }
 
@@ -85,7 +84,7 @@ export class JsonSource implements Source {
   export(target: string): void {
     this.sync();
     try {
-      this.#db.prepare("VACUUM INTO ?").run(target);
+      this.db.prepare("VACUUM INTO ?").run(target);
     } catch (error) {
       throw new DatasetError(`${target}: ${(error as Error).message}`);
     }
@@ -93,9 +92,10 @@ export class JsonSource implements Source {
 
   /** Writes the whole dataset back to the JSON file. What it wrote is what is loaded, so the next `sync` does not reload it. */
   persist(): void {
-    const text = `${JSON.stringify(dumpDataset(this.#db, this.#schema), null, 2)}\n`;
+    const { db, schema } = this.#current;
+    const text = `${JSON.stringify(dumpDataset(db, schema), null, 2)}\n`;
     writeFileAtomically(this.#file, text);
-    this.#loaded = { data: text, ddl: this.#loaded.ddl };
+    this.#current.data = text;
   }
 
   /** The text of the JSON file (which must exist) and of the schema file (which may not). Throws `DatasetError`. */
@@ -110,34 +110,37 @@ export class JsonSource implements Source {
   }
 
   /**
-   * Builds a new database from the files' text and returns it, the current one untouched.
-   * Appends the tables the data has and the schema file does not to the schema file
-   * (created when missing). Throws `DatasetError` when the data does not parse or does
-   * not fit.
+   * Builds a new database from the files' text and returns it with its schema, the
+   * current one untouched. Appends the tables the data has and the schema file does not
+   * to the schema file (created when missing); the `ddl` returned is the file's text
+   * after that. Throws `DatasetError` when the data does not parse or does not fit.
    */
-  #load(files: Files): DatabaseSync {
+  #load(files: Files): Loaded {
     const data = parseJson(this.#file, files.data);
     const { db, schema, inferred } = build(data, files.ddl ?? "", this.#file, this.#schemaFile);
-    this.#schema = schema;
-    if (inferred.size === 0) return db;
+    if (inferred.size === 0) return { db, schema, ...files };
 
     const tables = [...inferred].map(([r, s]) => `${createTableSql(r, s)};`).join("\n\n");
+    let ddl: string;
     if (files.ddl === null) {
-      files.ddl = `${schemaHeader(this.#file)}\n${tables}\n`;
-      writeFileAtomically(this.#schemaFile, files.ddl);
+      ddl = `${schemaHeader(this.#file)}\n${tables}\n`;
+      writeFileAtomically(this.#schemaFile, ddl);
       this.#log(`created ${this.#schemaFile}`);
     } else {
-      files.ddl = `${files.ddl}\n${tables}\n`;
+      ddl = `${files.ddl}\n${tables}\n`;
       appendFileSync(this.#schemaFile, `\n${tables}\n`);
       const names = [...inferred.keys()].map((r) => `"${r}"`).join(", ");
       this.#log(`added ${names} to ${this.#schemaFile}`);
     }
-    return db;
+    return { db, schema, data: files.data, ddl };
   }
 }
 
 /** The text of the JSON file and of the schema file (`null` when it does not exist). */
 type Files = { data: string; ddl: string | null };
+
+/** A database, its schema, and the text of the files it was built from. */
+type Loaded = Files & { db: DatabaseSync; schema: Map<string, ResourceSchema> };
 
 /**
  * Builds an in-memory database from the data: runs the schema SQL, checks the data
@@ -169,16 +172,8 @@ function build(
     const fail = (errors: string[]) =>
       new DatasetError(errors.map((error) => `${file}: ${error}`).join("\n"));
 
-    const { errors, inferred } = validateDataset(data, declared, schemaFile);
-    if (errors.length === 0) {
-      for (const table of tableNames(db)) {
-        if (!declared.has(table) && Object.hasOwn(data as object, table)) {
-          errors.push(
-            `${table}: its table in ${schemaFile} is not a resource, give it an "id" INTEGER PRIMARY KEY column`,
-          );
-        }
-      }
-    }
+    const otherTables = new Set(tableNames(db).filter((table) => !declared.has(table)));
+    const { errors, inferred } = validateDataset(data, declared, schemaFile, otherTables);
     if (errors.length > 0) throw fail(errors);
 
     const dataset = data as Dataset;
@@ -188,14 +183,17 @@ function build(
     const schema = new Map([...Object.keys(dataset).map((r) => [r, all.get(r)!] as const), ...all]);
 
     // Rows go in file order, a child before its parent if the file says so: foreign keys
-    // are checked once all are in.
+    // are checked once all are in. One transaction rather than one per row; the pragma
+    // does nothing inside one, so it goes around it.
     db.exec("PRAGMA foreign_keys = OFF");
+    db.exec("BEGIN");
     for (const [resource, columns] of schema) {
       const error = insertRows(db, resource, columns, dataset[resource] ?? []);
       if (error !== undefined) throw fail([error]);
     }
     const dangling = danglingKeys(db, dataset);
     if (dangling.length > 0) throw fail(dangling);
+    db.exec("COMMIT");
     db.exec("PRAGMA foreign_keys = ON");
     return { db, schema, inferred };
   } catch (error) {
@@ -244,8 +242,8 @@ function insertRows(
   schema: ResourceSchema,
   rows: readonly JsonObject[],
 ): string | undefined {
-  const insert = db.prepare(insertRowSql(resource, schema));
   const columns = resourceColumns(schema);
+  const insert = db.prepare(insertRowSql(resource, columns));
   for (const [index, row] of rows.entries()) {
     try {
       insert.run(...columns.map((column) => toSqlValue(row[column])));
@@ -256,7 +254,10 @@ function insertRows(
   return undefined;
 }
 
-/** Every value of a foreign key that points to no row, with its path. */
+/**
+ * Every row with a foreign key that points to no row, with its path: down to the value
+ * when the key is one column (`foreignKeys`), the row otherwise.
+ */
 function danglingKeys(db: DatabaseSync, dataset: Dataset): string[] {
   const failures = db.prepare("PRAGMA foreign_key_check").all() as {
     table: string;
@@ -264,17 +265,26 @@ function danglingKeys(db: DatabaseSync, dataset: Dataset): string[] {
     parent: string;
     fkid: number;
   }[];
+  if (failures.length === 0) return [];
+
+  const keys = foreignKeys(db);
+  // The index of a table's rows, built once however many of them fail: a file that stays
+  // broken is rebuilt at every call.
+  const indexes = new Map<string, Map<unknown, number>>();
   return failures.map(({ table, rowid, parent, fkid }) => {
-    const fks = db.prepare("SELECT * FROM pragma_foreign_key_list(?)").all(table) as {
-      id: number;
-      from: string;
-      to: string | null;
-    }[];
-    const fk = fks.find((fk) => fk.id === fkid)!;
+    let indexOf = indexes.get(table);
+    if (indexOf === undefined) {
+      indexOf = new Map(dataset[table]!.map((row, index) => [row.id, index]));
+      indexes.set(table, indexOf);
+    }
     // Only resources have rows here, and a resource's rowid is its id.
-    const index = dataset[table]!.findIndex((row) => row.id === rowid);
-    const row = dataset[table]![index]!;
-    return `${table}[${index}].${fk.from}: ${noRow(parent, fk.to ?? "id", toSqlValue(row[fk.from]))}`;
+    const index = indexOf.get(rowid)!;
+    const fk = keys.find((fk) => fk.child === table && fk.id === fkid);
+    if (fk === undefined || fk.to === null) {
+      return `${table}[${index}]: no row in "${parent}" matches its foreign key`;
+    }
+    const value = toSqlValue(dataset[table]![index]![fk.from]);
+    return `${table}[${index}].${fk.from}: ${noRow(parent, fk.to, value)}`;
   });
 }
 

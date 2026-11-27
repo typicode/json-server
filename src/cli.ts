@@ -108,8 +108,8 @@ export async function run(argv: string[] = process.argv.slice(2)): Promise<numbe
     if (values.port !== undefined || values.host !== undefined) {
       return fail("export serves nothing, it takes no --port or --host");
     }
+    if (!isJsonFile(file)) return fail(`${file}: export takes a .json file`);
     try {
-      if (!isJsonFile(file)) throw new DatasetError(`${file}: export takes a .json file`);
       new JsonSource(file).export(target);
     } catch (error) {
       return fail(error instanceof DatasetError ? error.message : "cannot export");

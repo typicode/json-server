@@ -3,7 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { hasSqliteCode, open, SQLITE_NOTADB } from "./db.ts";
 import { readSchema, type ResourceSchema } from "./schema.ts";
-import { DatasetError, type Source, type SourceOptions } from "./source.ts";
+import { DatasetError, unusable, type Source, type SourceOptions } from "./source.ts";
 
 /**
  * A SQLite database file, read and written in place. Its schema is read from its tables
@@ -13,12 +13,14 @@ import { DatasetError, type Source, type SourceOptions } from "./source.ts";
 export class SqliteSource implements Source {
   readonly db: DatabaseSync;
   readonly #file: string;
+  readonly #log: (line: string) => void;
   #schema: Map<string, ResourceSchema>;
   #schemaVersion: number;
 
   /** Throws `DatasetError` when the file is missing or its tables cannot be mapped to resources. */
-  constructor(file: string, _options: SourceOptions = {}) {
+  constructor(file: string, { log = () => {} }: SourceOptions = {}) {
     this.#file = file;
+    this.#log = log;
 
     // `DatabaseSync` would create a missing file; a typo must not become an empty database.
     try {
@@ -47,11 +49,17 @@ export class SqliteSource implements Source {
   /**
    * Rereads the schema when it changed: a migration run elsewhere is picked up here.
    * Checking `schema_version` takes under a microsecond, `readSchema` a query per table.
+   * While the new tables cannot be mapped, every operation logs why and throws: the
+   * version is not recorded, so the next one tries again.
    */
   sync(): void {
     const version = schemaVersion(this.db);
     if (version === this.#schemaVersion) return;
-    this.#schema = readSchema(this.db, this.#file);
+    try {
+      this.#schema = readSchema(this.db, this.#file);
+    } catch (error) {
+      throw unusable(this.#file, error, this.#log);
+    }
     this.#schemaVersion = version;
   }
 

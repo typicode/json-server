@@ -20,8 +20,19 @@ export interface Source {
   readonly db: DatabaseSync;
   /** The current schema. May change from one call to the next, after a `sync`. */
   schema(): Map<string, ResourceSchema>;
-  /** Runs at the start of every store operation: picks up an external change. Throws a 503 `StoreError` while the source cannot be loaded. */
+  /** Runs at the start of every store operation: picks up an external change. Throws `DatasetError` (see `unusable`) while the source cannot be loaded, which the store answers with a 503. */
   sync(): void;
   /** Runs after every successful write. */
   persist(): void;
+}
+
+/**
+ * What a `sync` throws for the `error` that kept `file` from loading: when it is a
+ * `DatasetError`, logs why and returns the one telling the client; anything else is a bug
+ * and comes back as it is.
+ */
+export function unusable(file: string, error: unknown, log: (line: string) => void): unknown {
+  if (!(error instanceof DatasetError)) return error;
+  log(`${file} is not usable: ${error.message}`);
+  return new DatasetError(`${file} is not usable, fix it and retry: ${error.message}`);
 }

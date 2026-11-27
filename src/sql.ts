@@ -58,11 +58,10 @@ export function createTableSql(resource: string, schema: ResourceSchema): string
 }
 
 /**
- * Builds a parameterized `INSERT` statement for a resource: `id` first, then each
- * property in schema order. A resource with no property yet takes `DEFAULT VALUES`.
+ * Builds a parameterized `INSERT` of `columns` into a resource, its values bound in the
+ * same order. With no column, the row takes `DEFAULT VALUES`.
  */
-export function insertRowSql(resource: string, schema: ResourceSchema, includeId = true): string {
-  const columns = includeId ? resourceColumns(schema) : [...schema.keys()];
+export function insertRowSql(resource: string, columns: readonly string[]): string {
   if (columns.length === 0) return `INSERT INTO "${resource}" DEFAULT VALUES`;
   const placeholders = columns.map(() => "?").join(", ");
   const quotedColumns = columns.map((column) => `"${column}"`).join(", ");
@@ -104,4 +103,9 @@ export function fromSqlRow(
     result[property] = fromSqlValue(type, row[property]);
   }
   return result;
+}
+
+/** `no row with id 3 in "posts"`, `no row with slug "nope" in "posts"`. */
+export function noRow(table: string, column: string, value: SqlValue): string {
+  return `no row with ${column} ${JSON.stringify(value)} in "${table}"`;
 }

@@ -1,5 +1,6 @@
 import {
   NAME_PATTERN,
+  NAME_RULE,
   isPlainObject,
   isPositiveInteger,
   listOf,
@@ -62,19 +63,19 @@ export function validateBody(
 // A message names what it is about by its path in the file, as JavaScript would write it:
 // `posts`, `posts[1]`, `posts[1].title`, `posts.title` for every row.
 
-const NAME_RULE = "use letters, digits and _, not starting with a digit";
-
 /**
  * Validates the dataset shape, `{ resourceName: [row, ...] }`, and each resource's rows,
  * and infers the schema of the resources the schema file does not declare: their
  * properties in order of first appearance, typed by their first non-null value. A
  * resource declared in the schema file (`declared`) must fit its table: only its
- * columns, with their types. `schemaFile` names the file in messages.
+ * columns, with their types. One named after a table of the schema file that is not a
+ * resource (`otherTables`) is refused. `schemaFile` names the file in messages.
  */
 export function validateDataset(
   data: unknown,
   declared: ReadonlyMap<string, ResourceSchema> = new Map(),
   schemaFile = "the schema file",
+  otherTables: ReadonlySet<string> = new Set(),
 ): { errors: string[]; inferred: Map<string, ResourceSchema> } {
   const errors: string[] = [];
   const inferred = new Map<string, ResourceSchema>();
@@ -91,6 +92,12 @@ export function validateDataset(
   for (const name of resourceNames) {
     if (!NAME_PATTERN.test(name)) {
       errors.push(`${JSON.stringify(name)}: invalid resource name, ${NAME_RULE}`);
+      continue;
+    }
+    if (otherTables.has(name)) {
+      errors.push(
+        `${name}: its table in ${schemaFile} is not a resource, give it an "id" INTEGER PRIMARY KEY column`,
+      );
       continue;
     }
 

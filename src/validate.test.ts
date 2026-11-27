@@ -143,6 +143,7 @@ const datasetCases: {
   name: string;
   input: unknown;
   declared?: Map<string, ResourceSchema>;
+  otherTables?: Set<string>;
   errors: string[];
 }[] = [
   {
@@ -298,11 +299,21 @@ const datasetCases: {
     declared: commentsTable,
     errors: ['comments.likes: not a column of "comments" in db.schema.sql'],
   },
+  {
+    name: "validateDataset rejects a resource named after a table that is not one, with the other problems",
+    input: { logs: [{ id: 1, line: "x" }], posts: [{ id: 0 }] },
+    otherTables: new Set(["logs"]),
+    errors: [
+      'logs: its table in db.schema.sql is not a resource, give it an "id" INTEGER PRIMARY KEY column',
+      "posts[0].id: must be a positive integer",
+    ],
+  },
 ];
 
-for (const { name, input, declared, errors } of datasetCases) {
+for (const { name, input, declared, otherTables, errors } of datasetCases) {
   test(name, () => {
-    assert.deepEqual(validateDataset(input, declared, "db.schema.sql").errors, errors);
+    const result = validateDataset(input, declared, "db.schema.sql", otherTables);
+    assert.deepEqual(result.errors, errors);
   });
 }
 

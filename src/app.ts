@@ -3,6 +3,7 @@ import { extname } from "node:path";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
+import { html, raw } from "hono/html";
 import { HTTPException } from "hono/http-exception";
 import { methodNotAllowed } from "hono/method-not-allowed";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
@@ -11,7 +12,7 @@ import { JsonSource } from "./json_source.ts";
 import { listOf } from "./json_types.ts";
 import { faviconDataUri, wordmarkSvg } from "./logo.ts";
 import { SqliteSource } from "./sqlite_source.ts";
-import type { Source, SourceOptions } from "./source.ts";
+import type { SourceOptions } from "./source.ts";
 import { Store, StoreError } from "./store.ts";
 
 /**
@@ -61,13 +62,14 @@ export type AppOptions = SourceOptions;
  */
 export function createApp(
   file: string,
-  { log = () => {}, ...options }: AppOptions = {},
+  { log = () => {} }: AppOptions = {},
 ): {
   app: Hono;
   /** The operations behind the routes, as methods. */
   store: Store;
 } {
-  const store = new Store(openSource(file, { ...options, log }));
+  const source = isJsonFile(file) ? new JsonSource(file, { log }) : new SqliteSource(file, { log });
+  const store = new Store(source);
   const app = new Hono();
 
   // Outermost, so it times the whole request. A thrown error is logged as a 500.
@@ -131,7 +133,7 @@ export function createApp(
   });
 
   app.get("/:resource", (c) => {
-    const params = new URL(c.req.url, "http://localhost").searchParams;
+    const params = new URL(c.req.url).searchParams;
     return c.json(store.list(c.req.param("resource"), params));
   });
 
@@ -183,43 +185,73 @@ function notFoundMessage(path: string): string {
   return "not found, use /<resource> or /<resource>/<id>";
 }
 
-// Resource names are already constrained to NAME_PATTERN (validateDataset), so no
-// HTML-escaping is needed to interpolate them here. Links are relative so they work
-// when the app is mounted under a prefix.
-function homepageHtml(resources: readonly string[]): string {
-  const links = resources.map((r) => `<li><a href="${r}">/${r}</a></li>`).join("\n      ");
+// `html` escapes what it interpolates; `raw` marks the wordmark as markup of ours. Links are
+// relative so they work when the app is mounted under a prefix.
+function homepageHtml(resources: readonly string[]) {
+  const list =
+    resources.length > 0
+      ? html`<ul>
+          ${resources.map((r) => html`<li><a href="${r}">/${r}</a></li>`)}
+        </ul>`
+      : html`<p>No resources.</p>`;
 
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<title>JSON Server</title>
-<link rel="icon" type="image/svg+xml" href="${faviconDataUri}">
-<style>
-  body { font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; max-width: 32rem; margin: 4rem auto; padding: 0 1rem; color: #1a1a1a; }
-  h1 { margin: 0 0 0.25rem; }
-  h1 svg { display: block; height: 3rem; width: auto; }
-  p { color: #555; }
-  ul { padding-left: 1.25rem; }
-  footer { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid #eee; color: #777; font-size: 0.9rem; }
-  a { color: #0060df; }
-</style>
-</head>
-<body>
-<h1>${wordmarkSvg}</h1>
-<p>Turn a JSON file into a REST API backed by SQLite.</p>
-${resources.length > 0 ? `<ul>\n      ${links}\n    </ul>` : "<p>No resources.</p>"}
-<footer><a href="https://github.com/typicode/json-server">Docs</a> · <a href="https://github.com/sponsors/typicode">Sponsor ♥</a></footer>
-</body>
-</html>
-`;
+  return html`<!doctype html>
+    <html lang="en">
+      <head>
+        <meta charset="utf-8" />
+        <title>JSON Server</title>
+        <link rel="icon" type="image/svg+xml" href="${faviconDataUri}" />
+        <style>
+          body {
+            font:
+              16px/1.5 -apple-system,
+              BlinkMacSystemFont,
+              "Segoe UI",
+              sans-serif;
+            max-width: 32rem;
+            margin: 4rem auto;
+            padding: 0 1rem;
+            color: #1a1a1a;
+          }
+          h1 {
+            margin: 0 0 0.25rem;
+          }
+          h1 svg {
+            display: block;
+            height: 3rem;
+            width: auto;
+          }
+          p {
+            color: #555;
+          }
+          ul {
+            padding-left: 1.25rem;
+          }
+          footer {
+            margin-top: 3rem;
+            padding-top: 1rem;
+            border-top: 1px solid #eee;
+            color: #777;
+            font-size: 0.9rem;
+          }
+          a {
+            color: #0060df;
+          }
+        </style>
+      </head>
+      <body>
+        <h1>${raw(wordmarkSvg)}</h1>
+        <p>Turn a JSON file into a REST API backed by SQLite.</p>
+        ${list}
+        <footer>
+          <a href="https://github.com/typicode/json-server">Docs</a> ·
+          <a href="https://github.com/sponsors/typicode">Sponsor ♥</a>
+        </footer>
+      </body>
+    </html> `;
 }
 
 /** A `.json` file is data to mirror; anything else is a SQLite database to serve in place. */
 export function isJsonFile(file: string): boolean {
   return extname(file).toLowerCase() === ".json";
-}
-
-function openSource(file: string, options: SourceOptions): Source {
-  return isJsonFile(file) ? new JsonSource(file, options) : new SqliteSource(file, options);
 }

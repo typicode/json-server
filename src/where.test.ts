@@ -9,8 +9,6 @@ const schema = new Map([
   ["views", "number"],
   ["draft", "boolean"],
   ["tags", "array"],
-  // A SQLite file may have it; a parameter must not reach it.
-  ['a"b', "string"],
 ] as const);
 
 function parse(search: string) {
@@ -91,21 +89,6 @@ const errorCases: { name: string; search: string; errors: ValidationError[] }[] 
     search: "?where.nope.eq=1",
     errors: [
       { field: "where.nope.eq", message: "unknown property, use id, title, views, draft or tags" },
-    ],
-  },
-  {
-    name: "field that is not a name",
-    search: "?where.a-b.eq=1",
-    errors: [
-      { field: "where.a-b.eq", message: "unknown property, use id, title, views, draft or tags" },
-    ],
-  },
-  {
-    name: "column that is not a name",
-    search: '?where.a"b.eq=1&orderBy.a"b=asc',
-    errors: [
-      { field: 'where.a"b.eq', message: "unknown property, use id, title, views, draft or tags" },
-      { field: 'orderBy.a"b', message: "unknown property, use id, title, views, draft or tags" },
     ],
   },
   {

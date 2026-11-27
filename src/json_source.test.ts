@@ -237,6 +237,23 @@ test("rows may come in any order; a foreign key to a missing row is refused, nam
   );
 });
 
+test("a dangling foreign key names the parent's own primary key; a composite one, the row", () => {
+  const { file } = makeFiles(
+    { posts: [{ id: 1, country: "xx", a: 1, b: 2 }] },
+    `CREATE TABLE countries (code TEXT PRIMARY KEY);
+     CREATE TABLE pairs (a REAL, b REAL, PRIMARY KEY (a, b));
+     CREATE TABLE posts (id INTEGER PRIMARY KEY, country TEXT REFERENCES countries,
+       a REAL, b REAL, FOREIGN KEY (a, b) REFERENCES pairs);`,
+  );
+  throwsDataset(
+    () => new JsonSource(file),
+    [
+      `${file}: posts[0]: no row in "pairs" matches its foreign key`,
+      `${file}: posts[0].country: no row with code "xx" in "countries"`,
+    ].join("\n"),
+  );
+});
+
 test("a declared table is the truth: its relation holds, its column order is kept", () => {
   const store = load(
     blog,

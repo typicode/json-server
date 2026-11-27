@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 
+import { NAME_PATTERN, NAME_RULE } from "./json_types.ts";
 import { DatasetError } from "./source.ts";
 import { propertyType } from "./sql.ts";
 
@@ -31,24 +32,35 @@ export function tableNames(db: DatabaseSync): string[] {
  * see `propertyType`). Other tables are not resources but stay reachable through
  * `query`. Relations are SQLite's business: a foreign key is declared in the DDL and
  * enforced by the engine, JSON Server only translates its errors. Throws `DatasetError`,
- * each line prefixed by `file`, when a column type cannot be mapped.
+ * each line prefixed by `file`, when a resource or a column has a name that is not an
+ * identifier (`NAME_PATTERN`) or a column type cannot be mapped.
  */
 export function readSchema(db: DatabaseSync, file: string): Map<string, ResourceSchema> {
   const schema = new Map<string, ResourceSchema>();
   const errors: string[] = [];
 
+  const tableInfo = db.prepare("SELECT * FROM pragma_table_info(?)");
   for (const table of tableNames(db)) {
-    const columns = db.prepare("SELECT * FROM pragma_table_info(?)").all(table) as {
+    const columns = tableInfo.all(table) as {
       name: string;
       type: string;
       pk: number;
     }[];
     const id = columns.find((c) => c.name === "id");
     if (id === undefined || id.pk !== 1 || id.type.toUpperCase() !== "INTEGER") continue;
+    if (!NAME_PATTERN.test(table)) {
+      errors.push(`${file}: ${JSON.stringify(table)}: invalid table name, ${NAME_RULE}`);
+      continue;
+    }
 
     const resourceSchema: ResourceSchema = new Map();
     for (const column of columns) {
       if (column.name === "id") continue;
+      if (!NAME_PATTERN.test(column.name)) {
+        const at = `${table}[${JSON.stringify(column.name)}]`;
+        errors.push(`${file}: ${at}: invalid column name, ${NAME_RULE}`);
+        continue;
+      }
       const type = propertyType(column.type);
       if (type === undefined) {
         errors.push(
@@ -63,4 +75,35 @@ export function readSchema(db: DatabaseSync, file: string): Map<string, Resource
 
   if (errors.length > 0) throw new DatasetError(errors.join("\n"));
   return schema;
+}
+
+/**
+ * A foreign key from `child.from` to `table.to`. `to` is the parent's primary key when the
+ * key names no column, `null` when that is not one column.
+ */
+export type ForeignKey = {
+  child: string;
+  id: number;
+  table: string;
+  from: string;
+  to: string | null;
+};
+
+/**
+ * The single-column foreign keys of every table, in the order they are declared. SQLite
+ * does not say which one failed, a write or a load: this is where both look it up.
+ */
+export function foreignKeys(db: DatabaseSync): ForeignKey[] {
+  // SQLite numbers a table's keys from the last declared.
+  const keys = db
+    .prepare(
+      `SELECT t.name AS child, fk.id, fk.seq, fk."table", fk."from",
+              coalesce(fk."to", (SELECT CASE WHEN count(*) = 1 THEN max(name) END
+                                 FROM pragma_table_info(fk."table") WHERE pk > 0)) AS "to"
+       FROM sqlite_schema AS t, pragma_foreign_key_list(t.name) AS fk
+       WHERE t.type = 'table' ORDER BY t.rowid, fk.id DESC`,
+    )
+    .all() as (ForeignKey & { seq: number })[];
+  const composite = keys.filter((fk) => fk.seq > 0);
+  return keys.filter((fk) => !composite.some((c) => c.child === fk.child && c.id === fk.id));
 }

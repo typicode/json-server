@@ -23,7 +23,10 @@ export const SQLITE_CONSTRAINT_TRIGGER = 1811; // what ON DELETE RESTRICT raises
 export const SQLITE_CONSTRAINT_UNIQUE = 2067;
 
 /** Whether `error` was thrown by `node:sqlite` with one of these result codes. */
-export function hasSqliteCode(error: unknown, ...codes: number[]): boolean {
+export function hasSqliteCode(
+  error: unknown,
+  ...codes: number[]
+): error is Error & { errcode: number } {
   if (!(error instanceof Error)) return false;
   const { errcode } = error as { errcode?: unknown };
   return typeof errcode === "number" && codes.includes(errcode);
