@@ -4,10 +4,10 @@ import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { status, tempDir, tempJson } from "./helpers.test.ts";
+import { status, tempDir, tempStore } from "./helpers.test.ts";
 import type { Dataset } from "./json_types.ts";
 import { JsonSource, schemaFileOf } from "./json_source.ts";
-import { DatasetError, type SourceOptions } from "./source.ts";
+import { DatasetError } from "./source.ts";
 import { SqliteSource } from "./sqlite_source.ts";
 import { Store, StoreError } from "./store.ts";
 
@@ -18,16 +18,13 @@ const commentOnPost = `CREATE TABLE "comments" (
   "postId" INTEGER REFERENCES "posts"("id")
 );`;
 
-function makeStore(
-  dataset: Dataset,
-  schema: string | null = null,
-  options: SourceOptions = {},
-): { store: Store; file: string } {
-  const { file } = tempJson(dataset, schema ?? undefined);
-  return { store: new Store(new JsonSource(file, options)), file };
-}
-
 const readFile = (file: string): Dataset => JSON.parse(readFileSync(file, "utf8"));
+
+/** What `query` answers to a statement that writes. */
+const writeRefused = {
+  status: 400,
+  errors: [{ message: "only read statements are allowed, write with POST, PUT, PATCH or DELETE" }],
+};
 
 const blog: Dataset = {
   posts: [
@@ -38,12 +35,12 @@ const blog: Dataset = {
 };
 
 test("resources() lists resource names sorted", () => {
-  const { store } = makeStore(blog);
+  const { store } = tempStore(blog);
   assert.deepEqual(store.resources(), ["comments", "posts"]);
 });
 
 test("list() returns JSON rows, with a ListParams or URLSearchParams", () => {
-  const { store } = makeStore(blog);
+  const { store } = tempStore(blog);
   assert.deepEqual(store.list("posts"), blog.posts);
   assert.deepEqual(store.list("posts", { where: { draft: { eq: true } } }), [blog.posts[1]]);
   assert.deepEqual(store.list("posts", new URLSearchParams("orderBy.views=asc&limit=1")), [
@@ -52,7 +49,7 @@ test("list() returns JSON rows, with a ListParams or URLSearchParams", () => {
 });
 
 test("list() rejects a bad parameter and an unknown resource", () => {
-  const { store } = makeStore(blog);
+  const { store } = tempStore(blog);
   assert.throws(
     () => store.list("posts", { where: { nope: { eq: 1 } } }),
     (error: unknown) =>
@@ -87,7 +84,7 @@ const filterCases: { name: string; params: string; ids: number[] }[] = [
 
 for (const { name, params, ids } of filterCases) {
   test(`list() runs ${name} against SQLite`, () => {
-    const { store } = makeStore({
+    const { store } = tempStore({
       posts: [
         { id: 1, title: "Hello", views: 10, draft: false },
         { id: 2, title: "World", views: 20, draft: true },
@@ -103,7 +100,7 @@ for (const { name, params, ids } of filterCases) {
 }
 
 test("get() returns one row or throws a 404", () => {
-  const { store } = makeStore(blog);
+  const { store } = tempStore(blog);
   assert.deepEqual(store.get("posts", 2), blog.posts[1]);
   assert.throws(() => store.get("posts", 3), status(404));
   assert.throws(() => store.get("posts", 0), status(404));
@@ -131,12 +128,8 @@ const notFoundCases: { name: string; call: (store: Store) => unknown; message: s
 
 for (const { name, call, message } of notFoundCases) {
   test(`a 404 says what is missing: ${name}`, () => {
-    const { store } = makeStore(blog);
-    assert.throws(
-      () => call(store),
-      (error: unknown) =>
-        error instanceof StoreError && error.status === 404 && error.errors[0]?.message === message,
-    );
+    const { store } = tempStore(blog);
+    assert.throws(() => call(store), { status: 404, errors: [{ message }] });
   });
 }
 
@@ -146,24 +139,21 @@ test("a 404 names no resource when there is none", () => {
   const file = path.join(dir, "db.sqlite");
   new DatabaseSync(file).close();
   const store = new Store(new SqliteSource(file));
-  assert.throws(
-    () => store.list("posts"),
-    (error: unknown) =>
-      error instanceof StoreError &&
-      error.status === 404 &&
-      error.errors[0]?.message === 'unknown resource "posts"',
-  );
+  assert.throws(() => store.list("posts"), {
+    status: 404,
+    errors: [{ message: 'unknown resource "posts"' }],
+  });
 });
 
 test("create() inserts and returns the row with its id", () => {
-  const { store } = makeStore(blog);
+  const { store } = tempStore(blog);
   const created = store.create("posts", { title: "New", views: 0, draft: true });
   assert.deepEqual(created, { id: 3, title: "New", views: 0, draft: true });
   assert.deepEqual(store.get("posts", 3), created);
 });
 
 test("create() validates the body", () => {
-  const { store } = makeStore(blog);
+  const { store } = tempStore(blog);
   assert.throws(
     () => store.create("posts", { title: 1, views: 0, draft: true }),
     (error: unknown) =>
@@ -175,7 +165,7 @@ test("create() validates the body", () => {
 });
 
 test("replace() swaps the row; an id in the body is optional but must match", () => {
-  const { store } = makeStore(blog);
+  const { store } = tempStore(blog);
   const replaced = store.replace("posts", 1, { id: 1, title: "Hi", views: 11, draft: false });
   assert.deepEqual(replaced, { id: 1, title: "Hi", views: 11, draft: false });
   assert.deepEqual(store.replace("posts", 1, { title: "No id", views: 1, draft: true }), {
@@ -184,14 +174,10 @@ test("replace() swaps the row; an id in the body is optional but must match", ()
     views: 1,
     draft: true,
   });
-  assert.throws(
-    () => store.replace("posts", 1, { id: 2, title: "Hi", views: 11, draft: false }),
-    (error: unknown) =>
-      error instanceof StoreError &&
-      error.status === 409 &&
-      error.errors[0]?.field === "id" &&
-      error.errors[0].message === "does not match the id in the path",
-  );
+  assert.throws(() => store.replace("posts", 1, { id: 2, title: "Hi", views: 11, draft: false }), {
+    status: 409,
+    errors: [{ field: "id", message: "does not match the id in the path" }],
+  });
   assert.throws(
     () => store.replace("posts", 9, { id: 9, title: "Hi", views: 11, draft: false }),
     status(404),
@@ -199,7 +185,7 @@ test("replace() swaps the row; an id in the body is optional but must match", ()
 });
 
 test("patch() merges into the row and keeps the rest", () => {
-  const { store } = makeStore(blog);
+  const { store } = tempStore(blog);
   assert.deepEqual(store.patch("posts", 2, { views: 4 }), {
     id: 2,
     title: "World",
@@ -213,14 +199,14 @@ test("patch() merges into the row and keeps the rest", () => {
 });
 
 test("remove() deletes the row or throws a 404", () => {
-  const { store } = makeStore(blog);
+  const { store } = tempStore(blog);
   store.remove("posts", 2);
   assert.throws(() => store.get("posts", 2), status(404));
   assert.throws(() => store.remove("posts", 2), status(404));
 });
 
 test("writes turn a foreign key failure into a 409", () => {
-  const { store } = makeStore(blog, commentOnPost);
+  const { store } = tempStore(blog, commentOnPost);
   assert.throws(() => store.create("comments", { body: "Dangling", postId: 99 }), status(409));
   assert.throws(() => store.remove("posts", 1), status(409)); // a comment points at it
   store.remove("comments", 1);
@@ -304,21 +290,13 @@ const constraintCases: {
 
 for (const { name, call, status, errors } of constraintCases) {
   test(`constraint failure: ${name}`, () => {
-    const { store } = makeStore(linkedData, linked);
-    assert.throws(
-      () => call(store),
-      (error: unknown) => {
-        assert.ok(error instanceof StoreError);
-        assert.equal(error.status, status);
-        assert.deepEqual(error.errors, errors);
-        return true;
-      },
-    );
+    const { store } = tempStore(linkedData, linked);
+    assert.throws(() => call(store), { status, errors });
   });
 }
 
 test("query() runs read-only SQL and returns columns and rows", () => {
-  const { store } = makeStore(blog);
+  const { store } = tempStore(blog);
   const result = store.query('SELECT "id", "title" FROM "posts" ORDER BY "id"');
   assert.deepEqual(result, {
     columns: ["id", "title"],
@@ -327,20 +305,13 @@ test("query() runs read-only SQL and returns columns and rows", () => {
       { id: 2, title: "World" },
     ],
   });
-  assert.throws(
-    () => store.query('DELETE FROM "posts"'),
-    (error: unknown) =>
-      error instanceof StoreError &&
-      error.status === 400 &&
-      error.errors[0]?.message ===
-        "only read statements are allowed, write with POST, PUT, PATCH or DELETE",
-  );
+  assert.throws(() => store.query('DELETE FROM "posts"'), writeRefused);
   assert.throws(() => store.query("SELECT FROM"), status(400));
   assert.equal(store.list("posts").length, 2);
 });
 
 test("query() returns a table's columns as list() does, computed ones as SQLite does", () => {
-  const { store } = makeStore({
+  const { store } = tempStore({
     posts: [{ id: 1, draft: true, tags: ["a"], meta: { x: 1 } }],
   });
   const { rows } = store.query(
@@ -361,18 +332,10 @@ const refusedQueries = [
 ];
 
 test("query() refuses anything but a read, and a later write still works", () => {
-  const { store, file } = makeStore(blog);
+  const { store, file } = tempStore(blog);
   const before = readFileSync(file, "utf8");
   for (const sql of refusedQueries) {
-    assert.throws(
-      () => store.query(sql),
-      (error: unknown) =>
-        error instanceof StoreError &&
-        error.status === 400 &&
-        error.errors[0]?.message ===
-          "only read statements are allowed, write with POST, PUT, PATCH or DELETE",
-      sql,
-    );
+    assert.throws(() => store.query(sql), writeRefused, sql);
   }
   assert.equal(store.list("posts").length, 2);
   assert.equal(readFileSync(file, "utf8"), before);
@@ -380,7 +343,7 @@ test("query() refuses anything but a read, and a later write still works", () =>
 });
 
 test("query() runs the first statement only, and allows CTEs, recursive ones included", () => {
-  const { store } = makeStore(blog);
+  const { store } = tempStore(blog);
   const rows = (sql: string) => store.query(sql).rows;
 
   assert.deepEqual(rows(`SELECT 1 AS "one"; DELETE FROM "posts"`), [{ one: 1 }]);
@@ -408,7 +371,7 @@ test("JsonSource throws DatasetError on an invalid file", () => {
 
 test("writes are saved to the file before they return, and are not taken for edits", () => {
   const lines: string[] = [];
-  const { store, file } = makeStore(blog, null, { log: (line) => lines.push(line) });
+  const { store, file } = tempStore(blog, undefined, { log: (line) => lines.push(line) });
   const created = store.create("posts", { title: "Saved", views: 1, draft: false });
   assert.deepEqual(readFile(file).posts?.at(-1), created);
 
@@ -426,7 +389,7 @@ test("writes are saved to the file before they return, and are not taken for edi
 });
 
 test("a failed write leaves the file untouched", () => {
-  const { store, file } = makeStore(blog, commentOnPost);
+  const { store, file } = tempStore(blog, commentOnPost);
   const before = readFileSync(file, "utf8");
   assert.throws(() => store.create("comments", { body: "x", postId: 99 }), status(409));
   assert.throws(() => store.create("posts", { title: 1 }), status(400));
@@ -435,7 +398,7 @@ test("a failed write leaves the file untouched", () => {
 
 test("an edit on disk is picked up by the next operation", () => {
   const lines: string[] = [];
-  const { store, file } = makeStore(blog, null, { log: (line) => lines.push(line) });
+  const { store, file } = tempStore(blog, undefined, { log: (line) => lines.push(line) });
   assert.equal(store.list("posts").length, 2);
 
   writeFileSync(
@@ -459,7 +422,7 @@ test("an edit on disk is picked up by the next operation", () => {
 
 test("while the file is invalid, every operation throws a 503 and logs why", () => {
   const lines: string[] = [];
-  const { store, file } = makeStore(blog, null, { log: (line) => lines.push(line) });
+  const { store, file } = tempStore(blog, undefined, { log: (line) => lines.push(line) });
   writeFileSync(file, "{ broken");
 
   const unusable = (error: unknown) =>

@@ -5,7 +5,7 @@ import { toSqlValue, type SqlValue } from "./sql.ts";
 // In the order the README lists them, for the messages that name the valid ones.
 const OPERATORS = ["eq", "lt", "lte", "gt", "gte", "in", "like", "has", "is"] as const;
 
-export type Operator = (typeof OPERATORS)[number];
+type Operator = (typeof OPERATORS)[number];
 
 // `in` and `has` take more than an operator, `selectSql` builds them.
 const SQL_OP: Record<Exclude<Operator, "in" | "has">, string> = {
@@ -55,17 +55,17 @@ export type ListParams = {
   offset?: number;
 };
 
-export type WhereFilter = {
+type WhereFilter = {
   column: string;
   not: boolean;
   op: Operator;
   values: Scalar[];
 };
 
-export type OrderBy = { column: string; direction: "ASC" | "DESC" };
+type OrderBy = { column: string; direction: "ASC" | "DESC" };
 
 /** The list parameters, parsed: what `selectSql` builds the statement from. */
-export type SelectQuery = {
+type SelectQuery = {
   filters: WhereFilter[];
   orderBy: OrderBy[];
   limit: number | undefined;

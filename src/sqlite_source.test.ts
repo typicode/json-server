@@ -9,7 +9,7 @@ import { status, tempDir } from "./helpers.test.ts";
 import { JsonSource } from "./json_source.ts";
 import { DatasetError } from "./source.ts";
 import { SqliteSource } from "./sqlite_source.ts";
-import { Store, StoreError } from "./store.ts";
+import { Store } from "./store.ts";
 
 /** A SQLite file with `ddl` applied, closed, ready to be opened by a source. */
 function makeDb(ddl: string): string {
@@ -60,13 +60,10 @@ test("the schema comes from the tables, typed by declared column type", () => {
 
 test("relations are the foreign keys, enforced by SQLite", () => {
   const store = new Store(new SqliteSource(makeDb(blog)));
-  assert.throws(
-    () => store.create("comments", { body: "x", postId: null }),
-    (error: unknown) =>
-      error instanceof StoreError &&
-      error.status === 400 &&
-      error.errors[0]?.message === "must not be null",
-  );
+  assert.throws(() => store.create("comments", { body: "x", postId: null }), {
+    status: 400,
+    errors: [{ field: "postId", message: "must not be null" }],
+  });
   assert.throws(() => store.create("comments", { body: "x", postId: 99 }), status(409));
   store.remove("posts", 1);
   assert.equal(store.list("comments").length, 0); // cascaded
@@ -178,22 +175,14 @@ test("NOT NULL and UNIQUE constraints of the table become 400 and 409 on the col
     author: null,
     tags: null,
   };
-  assert.throws(
-    () => store.create("posts", post),
-    (error: unknown) =>
-      error instanceof StoreError &&
-      error.status === 400 &&
-      error.errors[0]?.field === "title" &&
-      error.errors[0].message === "must not be null",
-  );
-  assert.throws(
-    () => store.create("posts", { ...post, title: "Dup" }),
-    (error: unknown) =>
-      error instanceof StoreError &&
-      error.status === 409 &&
-      error.errors[0]?.field === "slug" &&
-      error.errors[0].message === "must be unique",
-  );
+  assert.throws(() => store.create("posts", post), {
+    status: 400,
+    errors: [{ field: "title", message: "must not be null" }],
+  });
+  assert.throws(() => store.create("posts", { ...post, title: "Dup" }), {
+    status: 409,
+    errors: [{ field: "slug", message: "must be unique" }],
+  });
 });
 
 test("a migration run elsewhere is picked up by the next operation", () => {
@@ -253,13 +242,10 @@ test("a CHECK failure from the table is a 400 carrying SQLite's message", () => 
       makeDb("CREATE TABLE posts (id INTEGER PRIMARY KEY, views INTEGER CHECK (views >= 0))"),
     ),
   );
-  assert.throws(
-    () => store.create("posts", { views: -1 }),
-    (error: unknown) =>
-      error instanceof StoreError &&
-      error.status === 400 &&
-      error.errors[0]?.message === "CHECK constraint failed: views >= 0",
-  );
+  assert.throws(() => store.create("posts", { views: -1 }), {
+    status: 400,
+    errors: [{ message: "CHECK constraint failed: views >= 0" }],
+  });
 });
 
 test("JsonSource.export writes a database SqliteSource reads back identically", () => {

@@ -5,8 +5,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { after } from "node:test";
 
-import { schemaFileOf } from "./json_source.ts";
-import { StoreError, type StoreErrorStatus } from "./store.ts";
+import { JsonSource, schemaFileOf } from "./json_source.ts";
+import type { SourceOptions } from "./source.ts";
+import { Store, StoreError, type StoreErrorStatus } from "./store.ts";
 
 const dirs: string[] = [];
 after(() => {
@@ -27,6 +28,16 @@ export function tempJson(dataset: unknown, schema?: string): { file: string; sch
   const schemaFile = schemaFileOf(file);
   if (schema !== undefined) writeFileSync(schemaFile, schema);
   return { file, schemaFile };
+}
+
+/** A store on a temporary `db.json` holding `dataset` (see `tempJson`), and that file. */
+export function tempStore(
+  dataset: unknown,
+  schema?: string,
+  options: SourceOptions = {},
+): { store: Store; file: string } {
+  const { file } = tempJson(dataset, schema);
+  return { store: new Store(new JsonSource(file, options)), file };
 }
 
 /** For `assert.throws`: the error is a `StoreError` with this status. */

@@ -4,16 +4,12 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
 
-import { tempDir, tempJson } from "./helpers.test.ts";
+import { tempDir, tempJson, tempStore } from "./helpers.test.ts";
 import type { Dataset } from "./json_types.ts";
 import type { ResourceSchema } from "./schema.ts";
 import { dumpDataset, JsonSource, schemaFileOf, writeFileAtomically } from "./json_source.ts";
-import { DatasetError, type SourceOptions } from "./source.ts";
-import { Store, StoreError } from "./store.ts";
-
-function load(dataset: Dataset, schema?: string, options?: SourceOptions): Store {
-  return new Store(new JsonSource(tempJson(dataset, schema).file, options));
-}
+import { DatasetError } from "./source.ts";
+import { Store } from "./store.ts";
 
 const throwsDataset = (fn: () => unknown, message: string | RegExp): void =>
   assert.throws(
@@ -124,7 +120,7 @@ test("a resource the schema file does not declare is inferred and appended to it
 });
 
 test("a property left out of a POST takes the column's DEFAULT, a PUT makes it null", () => {
-  const store = load(
+  const { store } = tempStore(
     { posts: [{ id: 1, title: "Hello", views: 3 }] },
     `CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT NOT NULL, views REAL DEFAULT 0);`,
   );
@@ -134,14 +130,10 @@ test("a property left out of a POST takes the column's DEFAULT, a PUT makes it n
     title: "New",
     views: null,
   });
-  assert.throws(
-    () => store.create("posts", { views: 1 }),
-    (error: unknown) =>
-      error instanceof StoreError &&
-      error.status === 400 &&
-      error.errors[0]?.field === "title" &&
-      error.errors[0]?.message === "must not be null",
-  );
+  assert.throws(() => store.create("posts", { views: 1 }), {
+    status: 400,
+    errors: [{ field: "title", message: "must not be null" }],
+  });
 });
 
 test("the schema file may hold indexes, triggers, views and an FTS table, kept across reloads", () => {
@@ -200,7 +192,7 @@ test("the schema file may hold indexes, triggers, views and an FTS table, kept a
 
 test("rows may come in any order; a foreign key to a missing row is refused, naming the row", () => {
   const schema = `CREATE TABLE comments (id INTEGER PRIMARY KEY, body TEXT, postId INTEGER REFERENCES posts(id));`;
-  const store = load(
+  const { store } = tempStore(
     { comments: [{ id: 1, body: "Nice", postId: 1 }], posts: [{ id: 1, title: "Hello" }] },
     schema,
   );
@@ -245,7 +237,7 @@ test("a dangling row the schema file put there, not the data, is reported on tha
 });
 
 test("a declared table is the truth: its relation holds, its column order is kept", () => {
-  const store = load(
+  const { store } = tempStore(
     blog,
     `CREATE TABLE comments (id INTEGER PRIMARY KEY, postId INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE, body TEXT);`,
   );
