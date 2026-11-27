@@ -117,6 +117,12 @@ const invalidCases = [
     message: '"<b>posts": invalid table name, use letters, digits and _, not starting with a digit',
   },
   {
+    name: "a table that is not a resource whose name is not an identifier",
+    ddl: 'CREATE TABLE "audit-log" (line TEXT)',
+    message:
+      '"audit-log": invalid table name, use letters, digits and _, not starting with a digit',
+  },
+  {
     name: "a column whose name is not an identifier",
     ddl: 'CREATE TABLE posts (id INTEGER PRIMARY KEY, "a""b" TEXT)',
     message:

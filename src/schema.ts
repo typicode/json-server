@@ -32,8 +32,9 @@ export function tableNames(db: DatabaseSync): string[] {
  * see `propertyType`). Other tables are not resources but stay reachable through
  * `query`. Relations are SQLite's business: a foreign key is declared in the DDL and
  * enforced by the engine, JSON Server only translates its errors. Throws `DatasetError`,
- * each line prefixed by `file`, when a resource or a column has a name that is not an
- * identifier (`NAME_PATTERN`) or a column type cannot be mapped.
+ * each line prefixed by `file`, when a table or a column, of a resource or not, has a
+ * name that is not an identifier (`NAME_PATTERN`), or a resource's column type cannot be
+ * mapped.
  */
 export function readSchema(db: DatabaseSync, file: string): Map<string, ResourceSchema> {
   const schema = new Map<string, ResourceSchema>();
@@ -46,21 +47,22 @@ export function readSchema(db: DatabaseSync, file: string): Map<string, Resource
       type: string;
       pk: number;
     }[];
-    const id = columns.find((c) => c.name === "id");
-    if (id === undefined || id.pk !== 1 || id.type.toUpperCase() !== "INTEGER") continue;
+    // Every plain table, a resource or not: a foreign key leads the store to any of them.
     if (!NAME_PATTERN.test(table)) {
       errors.push(`${file}: ${JSON.stringify(table)}: invalid table name, ${NAME_RULE}`);
       continue;
     }
+    for (const column of columns) {
+      if (NAME_PATTERN.test(column.name)) continue;
+      const at = `${table}[${JSON.stringify(column.name)}]`;
+      errors.push(`${file}: ${at}: invalid column name, ${NAME_RULE}`);
+    }
+    const id = columns.find((c) => c.name === "id");
+    if (id === undefined || id.pk !== 1 || id.type.toUpperCase() !== "INTEGER") continue;
 
     const resourceSchema: ResourceSchema = new Map();
     for (const column of columns) {
-      if (column.name === "id") continue;
-      if (!NAME_PATTERN.test(column.name)) {
-        const at = `${table}[${JSON.stringify(column.name)}]`;
-        errors.push(`${file}: ${at}: invalid column name, ${NAME_RULE}`);
-        continue;
-      }
+      if (column.name === "id" || !NAME_PATTERN.test(column.name)) continue;
       const type = propertyType(column.type);
       if (type === undefined) {
         errors.push(

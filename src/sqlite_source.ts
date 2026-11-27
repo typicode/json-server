@@ -31,15 +31,15 @@ export class SqliteSource implements Source {
     this.db = open(file);
     try {
       this.#schemaVersion = schemaVersion(this.db);
+      this.#schema = readSchema(this.db, file);
     } catch (error) {
+      this.db.close(); // nothing keeps it: the constructor throws
       // SQLite opens any file and fails at the first read; a db.yaml lands here.
       if (!hasSqliteCode(error, SQLITE_NOTADB)) throw error;
-      this.db.close();
       throw new DatasetError(
         `${file}: not a SQLite database, and only a .json file is read as JSON`,
       );
     }
-    this.#schema = readSchema(this.db, file);
   }
 
   schema(): Map<string, ResourceSchema> {

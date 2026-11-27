@@ -254,6 +254,20 @@ test("a dangling foreign key names the parent's own primary key; a composite one
   );
 });
 
+test("a dangling row the schema file put there, not the data, is reported on that file", () => {
+  const { file, schemaFile } = makeFiles(
+    { posts: [{ id: 1, title: "Hello" }] },
+    `CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT);
+     CREATE TABLE audit (id INTEGER PRIMARY KEY, postId INTEGER REFERENCES posts(id));
+     CREATE TRIGGER posts_audit AFTER INSERT ON posts
+       BEGIN INSERT INTO audit (postId) VALUES (new.id + 100); END;`,
+  );
+  throwsDataset(
+    () => new JsonSource(file),
+    `${schemaFile}: audit: a row this file inserts (rowid 1) points to no row in "posts"`,
+  );
+});
+
 test("a declared table is the truth: its relation holds, its column order is kept", () => {
   const store = load(
     blog,

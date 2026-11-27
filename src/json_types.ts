@@ -1,8 +1,8 @@
 import type { PropertyType } from "./schema.ts";
 
 /**
- * What a resource or a property may be named. A name goes as it is into SQL, URLs and the
- * home page, so `readSchema` and `validateDataset` refuse any other.
+ * What a table and a column may be named, a resource's or not. A name goes as it is into
+ * SQL, URLs and the home page, so `readSchema` and `validateDataset` refuse any other.
  */
 export const NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 

@@ -122,15 +122,20 @@ export class JsonSource implements Source {
 
     const tables = [...inferred].map(([r, s]) => `${createTableSql(r, s)};`).join("\n\n");
     let ddl: string;
-    if (files.ddl === null) {
-      ddl = `${schemaHeader(this.#file)}\n${tables}\n`;
-      writeFileAtomically(this.#schemaFile, ddl);
-      this.#log(`created ${this.#schemaFile}`);
-    } else {
-      ddl = `${files.ddl}\n${tables}\n`;
-      appendFileSync(this.#schemaFile, `\n${tables}\n`);
-      const names = [...inferred.keys()].map((r) => `"${r}"`).join(", ");
-      this.#log(`added ${names} to ${this.#schemaFile}`);
+    try {
+      if (files.ddl === null) {
+        ddl = `${schemaHeader(this.#file)}\n${tables}\n`;
+        writeFileAtomically(this.#schemaFile, ddl);
+        this.#log(`created ${this.#schemaFile}`);
+      } else {
+        ddl = `${files.ddl}\n${tables}\n`;
+        appendFileSync(this.#schemaFile, `\n${tables}\n`);
+        const names = [...inferred.keys()].map((r) => `"${r}"`).join(", ");
+        this.#log(`added ${names} to ${this.#schemaFile}`);
+      }
+    } catch (error) {
+      db.close(); // nothing keeps it: the caller never gets it
+      throw error;
     }
     return { db, schema, data: files.data, ddl };
   }
@@ -183,17 +188,14 @@ function build(
     const schema = new Map([...Object.keys(dataset).map((r) => [r, all.get(r)!] as const), ...all]);
 
     // Rows go in file order, a child before its parent if the file says so: foreign keys
-    // are checked once all are in. One transaction rather than one per row; the pragma
-    // does nothing inside one, so it goes around it.
+    // are checked once all are in.
     db.exec("PRAGMA foreign_keys = OFF");
-    db.exec("BEGIN");
     for (const [resource, columns] of schema) {
       const error = insertRows(db, resource, columns, dataset[resource] ?? []);
       if (error !== undefined) throw fail([error]);
     }
-    const dangling = danglingKeys(db, dataset);
-    if (dangling.length > 0) throw fail(dangling);
-    db.exec("COMMIT");
+    const dangling = danglingKeys(db, dataset, file, schemaFile);
+    if (dangling.length > 0) throw new DatasetError(dangling.join("\n"));
     db.exec("PRAGMA foreign_keys = ON");
     return { db, schema, inferred };
   } catch (error) {
@@ -255,13 +257,20 @@ function insertRows(
 }
 
 /**
- * Every row with a foreign key that points to no row, with its path: down to the value
- * when the key is one column (`foreignKeys`), the row otherwise.
+ * Every row with a foreign key that points to no row, as a line naming its file and its
+ * path there: down to the value when the key is one column (`foreignKeys`), the row
+ * otherwise. A row that is not in the data was put there by the schema file (an `INSERT`
+ * after a `PRAGMA foreign_keys = OFF`, a trigger): the line names that file.
  */
-function danglingKeys(db: DatabaseSync, dataset: Dataset): string[] {
+function danglingKeys(
+  db: DatabaseSync,
+  dataset: Dataset,
+  file: string,
+  schemaFile: string,
+): string[] {
   const failures = db.prepare("PRAGMA foreign_key_check").all() as {
     table: string;
-    rowid: number;
+    rowid: number | null; // null in a WITHOUT ROWID table
     parent: string;
     fkid: number;
   }[];
@@ -274,17 +283,22 @@ function danglingKeys(db: DatabaseSync, dataset: Dataset): string[] {
   return failures.map(({ table, rowid, parent, fkid }) => {
     let indexOf = indexes.get(table);
     if (indexOf === undefined) {
-      indexOf = new Map(dataset[table]!.map((row, index) => [row.id, index]));
+      indexOf = new Map((dataset[table] ?? []).map((row, index) => [row.id, index]));
       indexes.set(table, indexOf);
     }
-    // Only resources have rows here, and a resource's rowid is its id.
-    const index = indexOf.get(rowid)!;
+    // A resource's rowid is its id.
+    const index = indexOf.get(rowid);
+    if (index === undefined) {
+      const which = rowid === null ? "" : ` (rowid ${rowid})`;
+      return `${schemaFile}: ${table}: a row this file inserts${which} points to no row in "${parent}"`;
+    }
+    const at = `${file}: ${table}[${index}]`;
     const fk = keys.find((fk) => fk.child === table && fk.id === fkid);
     if (fk === undefined || fk.to === null) {
-      return `${table}[${index}]: no row in "${parent}" matches its foreign key`;
+      return `${at}: no row in "${parent}" matches its foreign key`;
     }
     const value = toSqlValue(dataset[table]![index]![fk.from]);
-    return `${table}[${index}].${fk.from}: ${noRow(parent, fk.to, value)}`;
+    return `${at}.${fk.from}: ${noRow(parent, fk.to, value)}`;
   });
 }
 
