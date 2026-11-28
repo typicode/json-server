@@ -48,8 +48,15 @@ async function jsonBody(c: Context): Promise<unknown> {
   }
 }
 
-/** The row id of the URL, as a number. The store answers 404 to one that cannot be a row id. */
-const pathId = (c: Context): number => Number(c.req.param("id"));
+/**
+ * The row id of the URL, as a number: only as a number writes itself (`12`, not `012`,
+ * `1e1`, `0xC` or ` 12`), so a row has one URL. The store answers 404 to anything else.
+ */
+function pathId(c: Context): number {
+  const raw = c.req.param("id");
+  const id = Number(raw);
+  return String(id) === raw ? id : NaN;
+}
 
 /** `SourceOptions`; `log` also receives one line per request (`GET /posts 200 2ms`). */
 export type AppOptions = SourceOptions;

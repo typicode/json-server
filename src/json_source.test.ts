@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
 
@@ -442,6 +442,40 @@ test("writeFileAtomically writes the content and leaves no temp file", () => {
   writeFileAtomically(file, "two\n");
   assert.equal(readFileSync(file, "utf8"), "two\n");
 });
+
+test(
+  "writeFileAtomically keeps the permissions of the file it replaces",
+  { skip: process.platform === "win32" },
+  () => {
+    const file = path.join(tempDir(), "db.json");
+    writeFileSync(file, "one\n", { mode: 0o600 });
+    writeFileAtomically(file, "two\n");
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+  },
+);
+
+test(
+  "a save that fails is not kept: the next operation reloads the file",
+  { skip: process.getuid?.() === 0 },
+  () => {
+    const lines: string[] = [];
+    const { store, file } = tempStore({ posts: [{ id: 1, title: "Hello" }] }, undefined, {
+      log: (line) => lines.push(line),
+    });
+    const dir = path.dirname(file);
+    chmodSync(dir, 0o500);
+    try {
+      assert.throws(() => store.create("posts", { title: "Lost" }), /EACCES/);
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+    assert.deepEqual(store.list("posts"), [{ id: 1, title: "Hello" }]);
+    assert.equal(lines.at(-1), `reloaded ${file}`);
+
+    assert.equal(store.create("posts", { title: "Kept" }).id, 2);
+    assert.equal(JSON.parse(readFileSync(file, "utf8")).posts.length, 2);
+  },
+);
 
 test("writeFileAtomically throws when the file cannot be written and leaves nothing behind", () => {
   const dir = tempDir();

@@ -386,6 +386,18 @@ test("createApp exposes a store that shares the app's data", async () => {
   assert.deepEqual(await response.json(), created);
 });
 
+test("a row has one URL: its id written any other way is a 404", async () => {
+  const { app } = serve(one);
+  assert.equal((await app.request("/posts/1")).status, 200);
+  for (const id of ["01", "1.0", "1e0", "0x1", "+1", "%201"]) {
+    const response = await app.request(`/posts/${id}`);
+    assert.equal(response.status, 404, id);
+    assert.deepEqual(await response.json(), {
+      errors: [{ message: "id must be a positive integer" }],
+    });
+  }
+});
+
 test("a request rejected before it reaches the store does not see an unusable file", async () => {
   const { app, file, lines } = serve(one);
   writeFileSync(file, "{ broken");

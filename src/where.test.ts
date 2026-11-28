@@ -28,6 +28,17 @@ const errorCases: { name: string; search: string; errors: ValidationError[] }[] 
     ],
   },
   {
+    name: "unknown parameter named as a member of every object",
+    search: "?constructor=1",
+    errors: [
+      {
+        field: "constructor",
+        message:
+          "unknown query parameter, use where.<property>.<operator>, orderBy.<property>, limit or offset",
+      },
+    ],
+  },
+  {
     name: "v1 parameters",
     search: "?_sort=title&_limit=1&page=2&q=a",
     errors: [

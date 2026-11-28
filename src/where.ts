@@ -96,16 +96,16 @@ export function parseQuery(input: URLSearchParams | ListParams, schema: Resource
 
 // The parameters of json-server v0 and v1, which clients and agents try first, and what
 // to use instead.
-const OLD_PARAMS: Record<string, string> = {
-  _sort: "orderBy.<property>=asc or desc",
-  _order: "orderBy.<property>=asc or desc",
-  _limit: "limit",
-  _start: "offset",
-  _page: "limit and offset",
-  _per_page: "limit and offset",
-  page: "limit and offset",
-  q: "where.<property>.like, there is no full-text search",
-};
+const OLD_PARAMS = new Map([
+  ["_sort", "orderBy.<property>=asc or desc"],
+  ["_order", "orderBy.<property>=asc or desc"],
+  ["_limit", "limit"],
+  ["_start", "offset"],
+  ["_page", "limit and offset"],
+  ["_per_page", "limit and offset"],
+  ["page", "limit and offset"],
+  ["q", "where.<property>.like, there is no full-text search"],
+]);
 
 /**
  * What to write instead of the unknown parameter `key`: `where.title.eq` for `title` or
@@ -116,7 +116,7 @@ function replacementOf(key: string, schema: ResourceSchema): string {
   if (schema.has(property) && isOperator(op) && rest.length === 0) {
     return `where.${property}.${op}`;
   }
-  return OLD_PARAMS[key] ?? "where.<property>.<operator>, orderBy.<property>, limit or offset";
+  return OLD_PARAMS.get(key) ?? "where.<property>.<operator>, orderBy.<property>, limit or offset";
 }
 
 /** Records a problem with the parameter `field`. */

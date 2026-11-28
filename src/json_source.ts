@@ -1,4 +1,12 @@
-import { appendFileSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  chmodSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { join, parse } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
@@ -90,12 +98,21 @@ export class JsonSource implements Source {
     }
   }
 
-  /** Writes the whole dataset back to the JSON file. What it wrote is what is loaded, so the next `sync` does not reload it. */
+  /**
+   * Writes the whole dataset back to the JSON file. What it wrote is what is loaded, so
+   * the next `sync` does not reload it. When it fails, the file lacks a write the database
+   * has: nothing is recorded as loaded, so the next `sync` reloads the file, the truth.
+   */
   persist(): void {
     const { db, schema } = this.#current;
-    const text = `${JSON.stringify(dumpDataset(db, schema), null, 2)}\n`;
-    writeFileAtomically(this.#file, text);
-    this.#current.data = text;
+    try {
+      const text = `${JSON.stringify(dumpDataset(db, schema), null, 2)}\n`;
+      writeFileAtomically(this.#file, text);
+      this.#current.data = text;
+    } catch (error) {
+      this.#current.data = null;
+      throw error;
+    }
   }
 
   /** The text of the JSON file (which must exist) and of the schema file (which may not). Throws `DatasetError`. */
@@ -145,8 +162,16 @@ export class JsonSource implements Source {
 /** The text of the JSON file and of the schema file (`null` when it does not exist). */
 type Files = { data: string; ddl: string | null };
 
-/** A database, its schema, and the text of the files it was built from. */
-type Loaded = Files & { db: DatabaseSync; schema: Map<string, ResourceSchema> };
+/**
+ * A database, its schema, and the text of the files it was built from; `data` is `null`
+ * once the database holds a write the JSON file does not.
+ */
+type Loaded = {
+  db: DatabaseSync;
+  schema: Map<string, ResourceSchema>;
+  data: string | null;
+  ddl: string | null;
+};
 
 /**
  * Builds an in-memory database from the data: runs the schema SQL, checks the data
@@ -328,13 +353,17 @@ export function dumpDataset(db: DatabaseSync, schema: Map<string, ResourceSchema
 
 /**
  * Writes `content` to `file` atomically: it goes to a temporary file in the same
- * directory, which is then renamed over the target. A crash mid-write leaves the old
- * file intact rather than a truncated one.
+ * directory, which is then renamed over the target, with its permissions. A crash
+ * mid-write leaves the old file intact rather than a truncated one.
  */
 export function writeFileAtomically(file: string, content: string): void {
   const temp = `${file}.${process.pid}.tmp`;
+  // A new file takes the place of the old one: with the default permissions, a data file
+  // kept to its owner (600) would come back readable by all (644).
+  const mode = statSync(file, { throwIfNoEntry: false })?.mode;
   try {
-    writeFileSync(temp, content);
+    writeFileSync(temp, content, { mode: mode === undefined ? 0o666 : mode & 0o777 });
+    if (mode !== undefined) chmodSync(temp, mode & 0o777); // the umask may have narrowed it
     renameSync(temp, file);
   } catch (error) {
     rmSync(temp, { force: true });

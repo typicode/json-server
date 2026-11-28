@@ -39,8 +39,8 @@
     "test": "node --test --test-reporter=dot --test-randomize"
   },
   "dependencies": {
-    "@hono/node-server": "^2.1.0",
-    "hono": "^4.13.1"
+    "@hono/node-server": "^2.1.11",
+    "hono": "^4.13.19"
   },
   "devDependencies": {
     "@types/node": "^26.6.5",
