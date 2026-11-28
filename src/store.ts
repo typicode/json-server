@@ -49,8 +49,8 @@ export class StoreError extends Error {
  * routes: one method per route, throwing a `StoreError` with the status the route
  * would answer (400, 404, 409 or 503), and two without a route, for the host app's own:
  * `query` runs their SQL, `parse` reads a text they received as a property's value. Rows
- * come back as JSON objects, never as raw SQLite rows, except from `query`, which
- * returns them as SQLite does.
+ * come back as JSON objects, never as raw SQLite rows; `query` types the columns it reads
+ * from a table the same way, and returns computed ones as SQLite does.
  *
  * Every operation starts with `source.sync()`, a source that cannot load being the 503;
  * every write ends with `source.persist()`.
@@ -186,8 +186,6 @@ export class Store {
         return { columns, rows };
       });
     } catch (error) {
-      // Anything but a refused write is a mistake in the host app's SQL or parameters, not
-      // in the request: SQLite's error comes back as it is, for the host to see and fix.
       if (!hasSqliteCode(error, SQLITE_AUTH)) throw error;
       throw new StoreError(400, [
         { message: "only read statements are allowed, write with POST, PUT, PATCH or DELETE" },

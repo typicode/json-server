@@ -10,14 +10,16 @@ Get a full REST API with **zero coding** in **less than 30 seconds** (seriously)
 > [!NOTE]
 > New in v2:
 >
-> - Runs on Node's SQLite: faster, and ready for production.
-> - Mounts in a Hono app, next to your own logic.
+> - Runs on Node's SQLite: faster, with real constraints.
+> - Mounts in a Hono app: the way to production, behind your own routes and auth.
 > - Clearer errors, for people and agents.
 
 - **Start with a JSON file.** Edit it by hand or with your agent.
 - **Add rules in SQL** when you need them: relations, `NOT NULL`, `UNIQUE`, defaults, triggers.
-- **Switch to a SQLite file** for production. Same API.
-- **Mount it in a Hono app** and add your own routes and auth.
+- **Switch to a SQLite file** when the data grows. Same API.
+- **Mount it in a Hono app** for production: your routes and your auth in front, the same data behind.
+
+The `json-server` command is a development server: it has no auth, and whoever reaches it can read and write everything. Production is the last step, [in your own app](#use-it-in-a-hono-app).
 
 > [!CAUTION]
 > v2 has breaking changes. v0 is still available: [v0.17.4](https://github.com/typicode/json-server/tree/v0.17.4).
@@ -128,14 +130,14 @@ JSON Server only appends new tables to this file. It never changes what you wrot
 
 ## SQLite file
 
-For production or large datasets, export your JSON file to SQLite and serve that instead:
+For large datasets, and on the way to production, export your JSON file to SQLite and serve that instead:
 
 ```bash
 json-server export db.json db.sqlite
 json-server db.sqlite
 ```
 
-Same API. Run migrations with any SQLite tool.
+Same API. Run migrations with any SQLite tool. In production, pass the same file to [`createApp`](#use-it-in-a-hono-app) rather than to the command.
 
 ## Options
 
@@ -149,12 +151,15 @@ json-server export <file.json> <db.sqlite>
 > [!TIP]
 > `createApp` returns the REST API to mount, and the `store` behind it for your own routes.
 
+This is how JSON Server goes to production. The public API is the routes you write over `store`; the REST API becomes an admin API, behind a middleware of yours, or is not mounted at all.
+
 ```ts
 import { Hono } from "hono";
+import { basicAuth } from "hono/basic-auth";
 import { html } from "hono/html";
 import { createApp } from "json-server";
 
-const { app, store } = createApp("db.json");
+const { app, store } = createApp("db.sqlite");
 
 const server = new Hono();
 
@@ -167,11 +172,12 @@ server.get("/", (c) => {
   );
 });
 
-// Last: JSON Server answers every path under its prefix.
+// Your routes and middleware first, JSON Server last: it answers every path under its prefix.
+server.use("/api/*", basicAuth({ username: "admin", password: process.env.ADMIN_PASSWORD! }));
 server.mount("/api", app.fetch);
 ```
 
-Your routes and middleware come first, JSON Server last. A route under that prefix declared after `mount`, or added to `app` itself, is never reached: `/:resource` already answers it. Mount at `/` to serve your routes next to its own, `/top-posts` next to `/posts`.
+A route under that prefix declared after `mount`, or added to `app` itself, is never reached: `/:resource` already answers it. Mount at `/` to serve your routes next to its own, `/top-posts` next to `/posts`.
 
 `store` has one method per route: `list`, `get`, `create`, `replace`, `patch`, `remove`. It validates and saves like the API does, and throws a `StoreError` with the same `status` and `errors`. Answer it once, for all your routes:
 
@@ -212,6 +218,32 @@ server.get("/top-posts", (c) => {
 A value from a URL is a string, and `store.query` doesn't know what a parameter should be. `store.parse(resource, property, text)` reads the text as a filter does, by the property's type: `"true"` is `true` for a boolean, `"10"` is `10` for a number, and anything else is a `400` on the property (`must be true or false`), as is a text left out. It follows the schema: the day `draft` becomes a string, the same line returns `"true"`.
 
 For a parameter that is no property (a count, a nested value), convert and check it in your route. SQLite reports neither a string where a number belongs nor a parameter left out (it is `NULL`): the rows are just wrong.
+
+Nested JSON needs no SQL. Read twice and assemble, as an ORM does:
+
+```ts
+server.get("/posts/:id/thread", (c) => {
+  const id = Number(c.req.param("id"));
+  const post = store.get("posts", id); // a 404 when there is none
+  const comments = store.list("comments", { where: { postId: { eq: id } } });
+  return c.json({ ...post, comments });
+});
+```
+
+Full-text search, with an [FTS5](https://sqlite.org/fts5.html) table in your schema (here `posts_fts`, fed by triggers), reads operators in the text it is given (`OR`, `+`, `*`, quotes): `c++` is a syntax error. Quote what a user typed, then pass it like any other value:
+
+```ts
+const phrase = (text: string) => `"${text.replaceAll('"', '""')}"`;
+
+server.get("/search", (c) => {
+  const { rows } = store.query(
+    `SELECT p.id, p.title FROM posts_fts JOIN posts p ON p.id = posts_fts.rowid
+     WHERE posts_fts MATCH :q ORDER BY rank LIMIT 20`,
+    { q: phrase(c.req.query("q") ?? "") },
+  );
+  return c.json(rows);
+});
+```
 
 ### Add login
 

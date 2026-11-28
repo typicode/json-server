@@ -365,8 +365,8 @@ function checkScalar(type: PropertyType, value: unknown): string | undefined {
 }
 
 /**
- * The value the text `raw` writes for `property`, as an `eq` filter reads it from a URL: a
- * number, `true` or `false`, the text itself for a string. A string is the error message.
+ * The value the text `raw` writes for `property`, read as an `eq` filter reads it from a
+ * URL. A string is the error message.
  */
 export function parseProperty(
   property: string,
@@ -375,7 +375,7 @@ export function parseProperty(
 ): { value: Value } | string {
   const type = fieldType(property, schema);
   if (type === undefined) return unknownProperty(schema);
-  if (type === "object" || type === "array") {
+  if (!operatorAllowed("eq", type)) {
     return `is an ${type} property, use a string, number or boolean one`;
   }
   // A parameter the request left out: bound as it is, it would be a silent `NULL`.

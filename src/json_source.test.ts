@@ -162,7 +162,7 @@ test("the schema file may hold indexes, triggers, views and an FTS table, kept a
   assert.equal(created.views, 0);
   assert.match(String(created.createdAt), /^\d{4}-\d{2}-\d{2} /);
 
-  // The trigger fed the FTS table, the view and the generated column answer through QUERY.
+  // The trigger fed the FTS table, the view and the generated column answer through `query`.
   assert.deepEqual(
     store
       .query(`SELECT rowid FROM "posts_fts" WHERE "posts_fts" MATCH 'fresh'`)

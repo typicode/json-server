@@ -1,6 +1,6 @@
 # Roadmap
 
-Candidates distilled from the typicode/json-server issue tracker (617 open, 576 closed, reviewed 2026-09-18), filtered by what fits JSON Server: a small real backend on SQLite, not a mock. Every item is weighed as code complexity against value, and anything complex on query parameters belongs in `QUERY`.
+Candidates distilled from the typicode/json-server issue tracker (617 open, 576 closed, reviewed 2026-09-18), filtered by what fits JSON Server: a small real backend on SQLite, not a mock. Every item is weighed as code complexity against value, and anything complex on query parameters belongs in a route of the host app over `store.query`.
 
 ## Candidates
 
@@ -20,10 +20,6 @@ json-server issues: #482, #860, #487, #310, #885.
 
 json-server issues: #1727, #1015, #1276.
 
-### `QUERY` timeout and row cap
-
-Already noted in AGENTS.md. In prod, this is what keeps a read-only SQL endpoint from being a denial-of-service surface. The row cap is cheap; the timeout needs a worker since `node:sqlite` has no progress handler.
-
 ### Reset
 
 Reload the file's original content on demand, so a test suite can restore its fixture between tests. Set aside rather than rejected: it reads as a mock convenience, and every write already lands in the file, so a `POST /_reset` (or a signal) needs a copy of the original taken at start. Small, but not free.
@@ -42,7 +38,7 @@ json-server issues: #288, #870, #1610, #589.
 
 json-server issues: #1236, #1760.
 
-## Covered by `QUERY` or existing operators
+## Covered by `store.query` or existing operators
 
 Documented in the README instead of built: nested values and array membership (`json_extract`, `json_each`), OR, full-text search (`like` for the simple case), field selection, embedding relations (a `JOIN`), date ranges (ISO strings with `gte`/`lt`).
 
