@@ -310,6 +310,68 @@ test("query() runs read-only SQL and returns columns and rows", () => {
   assert.equal(store.list("posts").length, 2);
 });
 
+test("query() binds its parameters, named in an object or in order in an array", () => {
+  const { store } = tempStore(blog);
+  const titles = (sql: string, params: Parameters<Store["query"]>[1]) =>
+    store.query(sql, params).rows.map((row) => row.title);
+
+  const sql = `SELECT "title" FROM "posts" WHERE "views" >= :min AND "draft" = :draft`;
+  assert.deepEqual(titles(sql, { min: 5, draft: false }), ["Hello"]);
+  assert.deepEqual(
+    titles(`SELECT "title" FROM "posts" WHERE "views" < ? AND "draft" = ?`, [5, true]),
+    ["World"],
+  );
+  // A value is data: what would end the statement in the SQL text is compared as a title.
+  assert.deepEqual(
+    titles(`SELECT "title" FROM "posts" WHERE "title" = :title`, { title: `x" OR 1 = 1 --` }),
+    [],
+  );
+  assert.throws(() => store.query(sql, { min: 5, draft: false, nope: 1 }), {
+    status: 400,
+    errors: [{ message: "Unknown named parameter 'nope'" }],
+  });
+});
+
+test("parse() reads a text as the property's type, or throws a 400 on the property", () => {
+  const { store } = tempStore({
+    posts: [{ id: 1, title: "Hello", views: 10, draft: false, tags: ["a"] }],
+  });
+
+  const values: [property: string, text: string, value: string | number | boolean][] = [
+    ["views", "100", 100],
+    ["views", "1.5", 1.5],
+    ["draft", "true", true],
+    ["draft", "false", false],
+    ["title", "true", "true"],
+    ["title", "", ""],
+    ["id", "2", 2],
+  ];
+  for (const [property, text, value] of values) {
+    assert.equal(store.parse("posts", property, text), value, `${property} ${text}`);
+  }
+
+  const errors: [property: string, text: string | undefined, message: string][] = [
+    ["views", "abc", "must be a number"],
+    ["views", "", "must be a number"],
+    ["draft", "yes", "must be true or false"],
+    ["id", "xxxx", "must be a number"],
+    ["title", undefined, "is required"],
+    ["tags", "a", "is an array property, use a string, number or boolean one"],
+    ["nope", "a", "unknown property, use id, title, views, draft or tags"],
+  ];
+  for (const [property, text, message] of errors) {
+    assert.throws(() => store.parse("posts", property, text), {
+      status: 400,
+      errors: [{ field: property, message }],
+    });
+  }
+  assert.throws(() => store.parse("nope", "id", "1"), status(404));
+
+  // What it returns is a parameter of query().
+  const sql = `SELECT "id" FROM "posts" WHERE "draft" = :draft`;
+  assert.equal(store.query(sql, { draft: store.parse("posts", "draft", "false") }).rows.length, 1);
+});
+
 test("query() returns a table's columns as list() does, computed ones as SQLite does", () => {
   const { store } = tempStore({
     posts: [{ id: 1, draft: true, tags: ["a"], meta: { x: 1 } }],

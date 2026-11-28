@@ -22,12 +22,6 @@ const jsonRequest = (method: string, body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
-const sqlRequest = (sql: string): RequestInit => ({
-  method: "QUERY",
-  headers: { "content-type": "application/sql" },
-  body: sql,
-});
-
 const one = { posts: [{ id: 1, title: "Hello" }] };
 const typed = { posts: [{ id: 1, title: "Hello", draft: true, tags: ["a"] }] };
 const seed = {
@@ -221,25 +215,6 @@ test("DELETE /:resource/:id removes a row and answers 204", async () => {
   assert.equal((await app.request("/posts/1", { method: "DELETE" })).status, 404);
 });
 
-test("QUERY / rejects a missing Content-Type with 415", async () => {
-  const { app } = serve(one);
-  const response = await app.request("/", { method: "QUERY", body: "SELECT 1" });
-
-  assert.equal(response.status, 415);
-  assert.deepEqual(await response.json(), {
-    errors: [{ message: "content-type must be application/sql" }],
-  });
-});
-
-test("QUERY / answers invalid SQL with the store's 400", async () => {
-  const { app } = serve(one);
-  const response = await app.request("/", sqlRequest("NOT SQL"));
-
-  assert.equal(response.status, 400);
-  const body = (await response.json()) as { errors: ValidationError[] };
-  assert.match(body.errors[0]?.message ?? "", /syntax error/);
-});
-
 test("POST /:resource rejects a body larger than 1 MiB with 413", async () => {
   const { app } = serve(one);
   const response = await app.request("/posts", {
@@ -271,8 +246,15 @@ const methodCases = [
   {
     method: "PUT",
     path: "/",
-    message: "method not allowed, use GET, HEAD or QUERY",
-    allow: "GET, HEAD, QUERY",
+    message: "method not allowed, use GET or HEAD",
+    allow: "GET, HEAD",
+  },
+  {
+    // No route takes SQL: a query is a route of the host app over `store.query`.
+    method: "QUERY",
+    path: "/",
+    message: "method not allowed, use GET or HEAD",
+    allow: "GET, HEAD",
   },
 ];
 for (const { method, path, message, allow } of methodCases) {
@@ -321,7 +303,7 @@ for (const { name, content, error } of invalidEdits) {
 
     for (const [target, init] of [
       ["/posts/1", undefined],
-      ["/", sqlRequest(`SELECT "id" FROM "posts"`)],
+      ["/posts", undefined],
       ["/posts/1", { method: "DELETE" }],
     ] as [string, RequestInit | undefined][]) {
       const response = await app.request(target, init);

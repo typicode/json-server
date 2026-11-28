@@ -96,7 +96,7 @@ GET /posts?orderBy.title=asc&limit=20&offset=40
 
 Add `not.` before an operator to negate it. Store dates as ISO strings (`2026-03-15T08:30:00Z`) and the string operators just work.
 
-For anything query parameters can't express, send SQL to [`QUERY /`](#raw-sql).
+For anything query parameters can't express, write the SQL in [a route of your own](#custom-queries).
 
 ## Schema
 
@@ -125,19 +125,6 @@ It's plain SQLite, and it's yours. Edit it to say what the data can't:
 That's it. The API now refuses a comment without a post (`409`, `{ "field": "postId", "message": "no row with id 99 in \"posts\"" }`), and deleting a post deletes its comments. Anything SQLite supports works the same way: `UNIQUE`, `CHECK`, `DEFAULT`, `COLLATE NOCASE`, triggers, indexes, views, full-text search.
 
 JSON Server only appends new tables to this file. It never changes what you wrote. **Commit both files.**
-
-## Raw SQL
-
-```
-QUERY /
-Content-Type: application/sql
-
-SELECT * FROM posts WHERE json_extract(author, '$.city') = 'Paris'
-```
-
-Returns `{ "columns": [...], "rows": [...] }`, a column read from a table typed as the REST API returns it (`true`, not `1`). Read-only: anything that writes is refused.
-
-Use it for what query parameters can't do: `OR`, joins, nested values, full-text search.
 
 ## SQLite file
 
@@ -170,7 +157,6 @@ import { createApp } from "json-server";
 const { app, store } = createApp("db.json");
 
 const server = new Hono();
-server.mount("/api", app.fetch);
 
 server.get("/", (c) => {
   const posts = store.list("posts", { orderBy: { id: "desc" }, limit: 10 });
@@ -180,11 +166,52 @@ server.get("/", (c) => {
     </ul>`,
   );
 });
+
+// Last: JSON Server answers every path under its prefix.
+server.mount("/api", app.fetch);
 ```
 
-`store` has one method per route: `list`, `get`, `create`, `replace`, `patch`, `remove`, `query`. It validates and saves like the API does, and throws a `StoreError` with the same `status` and `errors`.
+Your routes and middleware come first, JSON Server last. A route under that prefix declared after `mount`, or added to `app` itself, is never reached: `/:resource` already answers it. Mount at `/` to serve your routes next to its own, `/top-posts` next to `/posts`.
+
+`store` has one method per route: `list`, `get`, `create`, `replace`, `patch`, `remove`. It validates and saves like the API does, and throws a `StoreError` with the same `status` and `errors`. Answer it once, for all your routes:
+
+```ts
+import { StoreError } from "json-server";
+
+server.onError((error, c) => {
+  if (error instanceof StoreError) return c.json({ errors: error.errors }, error.status);
+  console.error(error);
+  return c.text("Internal Server Error", 500);
+});
+```
 
 `list` takes the query parameters as an object: `{ where: { views: { gte: 10 }, title: { not: { like: "Hel*" } } } }` is `?where.views.gte=10&where.title.not.like=Hel*`.
+
+### Custom queries
+
+The routes above are the whole API. For anything else (`OR`, joins, nested values, full-text search), add a route to your app and run your SQL with `store.query`:
+
+```ts
+server.get("/top-posts", (c) => {
+  const { rows } = store.query(
+    `SELECT p.id, p.title, p.draft, count(c.id) AS comments
+     FROM posts p LEFT JOIN comments c ON c.postId = p.id
+     WHERE p.draft = :draft AND json_extract(p.author, '$.city') = :city
+     GROUP BY p.id ORDER BY comments DESC LIMIT 5`,
+    {
+      draft: store.parse("posts", "draft", c.req.query("draft") ?? "false"),
+      city: c.req.query("city") ?? "Paris",
+    },
+  );
+  return c.json(rows);
+});
+```
+
+`store.query` runs one read-only statement and returns `{ columns, rows }`, a column read from a table typed as the REST API returns it (`false`, not `0`). Pass what the request sent as parameters (`:name` with an object, `?` with an array), never inside the SQL.
+
+A value from a URL is a string, and `store.query` doesn't know what a parameter should be. `store.parse(resource, property, text)` reads the text as a filter does, by the property's type: `"true"` is `true` for a boolean, `"10"` is `10` for a number, and anything else is a `400` on the property (`must be true or false`), as is a text left out. It follows the schema: the day `draft` becomes a string, the same line returns `"true"`.
+
+For a parameter that is no property (a count, a nested value), convert and check it in your route. SQLite reports neither a string where a number belongs nor a parameter left out (it is `NULL`): the rows are just wrong.
 
 ### Add login
 

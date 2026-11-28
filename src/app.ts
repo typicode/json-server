@@ -28,17 +28,15 @@ function fail(
   return c.json({ errors: [{ message }] }, status, headers);
 }
 
-/** The request body as text, after checking it is of `type`: a 415 otherwise. */
-function body(c: Context, type: string): Promise<string> {
-  if (!c.req.header("content-type")?.startsWith(type)) {
-    throw new HTTPException(415, { message: `content-type must be ${type}` });
-  }
-  return c.req.text();
-}
-
-/** The JSON body. A 400 that is malformed keeps the parser's message, which says where. */
+/**
+ * The JSON body, after checking its type: a 415 otherwise. A 400 that is malformed keeps
+ * the parser's message, which says where.
+ */
 async function jsonBody(c: Context): Promise<unknown> {
-  const text = await body(c, "application/json");
+  if (!c.req.header("content-type")?.startsWith("application/json")) {
+    throw new HTTPException(415, { message: "content-type must be application/json" });
+  }
+  const text = await c.req.text();
   try {
     return JSON.parse(text);
   } catch (error) {
@@ -95,7 +93,7 @@ export function createApp(
   app.use(
     cors({
       origin: "*",
-      allowMethods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "QUERY"],
+      allowMethods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"],
       allowHeaders: ["Content-Type"],
       exposeHeaders: ["Location"],
     }),
@@ -115,7 +113,7 @@ export function createApp(
     }),
   );
   app.notFound((c) => fail(c, 404, notFoundMessage(c.req.path)));
-  // `body` and `jsonBody` throw an `HTTPException` for a wrong type or malformed JSON.
+  // `jsonBody` throws an `HTTPException` for a wrong type or malformed JSON.
   // Anything else is a bug, reported through `log` (Hono's default handler would print to
   // stderr).
   app.onError((error, c) => {
@@ -143,10 +141,6 @@ export function createApp(
       "Cache-Control": "max-age=86400",
     }),
   );
-
-  app.query("/", limitBody, async (c) => {
-    return c.json(store.query(await body(c, "application/sql")));
-  });
 
   app.get("/:resource", (c) => {
     const params = new URL(c.req.url).searchParams;

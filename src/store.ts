@@ -21,8 +21,9 @@ import {
   propertyType,
   toSqlValue,
   updateRowSql,
+  type SqlValue,
 } from "./sql.ts";
-import { parseQuery, selectSql, type ListParams } from "./where.ts";
+import { parseProperty, parseQuery, selectSql, type ListParams } from "./where.ts";
 import { validateBody, type WriteMode } from "./validate.ts";
 
 /** The HTTP status a `StoreError` stands for. */
@@ -46,8 +47,10 @@ export class StoreError extends Error {
 /**
  * The resources of a `Source`, with the same validation and semantics as the HTTP
  * routes: one method per route, throwing a `StoreError` with the status the route
- * would answer (400, 404, 409 or 503). Rows come back as JSON objects, never as raw SQLite rows, except from `query`,
- * which returns them as SQLite does.
+ * would answer (400, 404, 409 or 503), and two without a route, for the host app's own:
+ * `query` runs their SQL, `parse` reads a text they received as a property's value. Rows
+ * come back as JSON objects, never as raw SQLite rows, except from `query`, which
+ * returns them as SQLite does.
  *
  * Every operation starts with `source.sync()`, a source that cannot load being the 503;
  * every write ends with `source.persist()`.
@@ -149,11 +152,16 @@ export class Store {
 
   /**
    * Runs one read-only SQL statement (the first one of `sql`; anything after a `;` is
-   * ignored) and returns its column names and rows. A column read straight from a table
-   * comes back as `list` returns it (a boolean, an object, an array); a computed one
-   * (`count(*)`, `json_extract(...)`) as SQLite returns it.
+   * ignored) and returns its column names and rows. `params` gives its parameters their
+   * values, an object for named ones (`:name`), an array for `?`: what a request sent
+   * goes there, never into `sql`. A column read straight from a table comes back as `list`
+   * returns it (a boolean, an object, an array); a computed one (`count(*)`,
+   * `json_extract(...)`) as SQLite returns it.
    */
-  query(sql: string): { columns: string[]; rows: JsonObject[] } {
+  query(
+    sql: string,
+    params: Record<string, SqlValue> | SqlValue[] = {},
+  ): { columns: string[]; rows: JsonObject[] } {
     this.#sync();
     try {
       return readOnly(this.db, () => {
@@ -164,7 +172,8 @@ export class Store {
         const types = meta.map((column) =>
           column.table === null || column.type === null ? undefined : propertyType(column.type),
         );
-        const rows = statement.all().map((row) =>
+        const all = Array.isArray(params) ? statement.all(...params) : statement.all(params);
+        const rows = all.map((row) =>
           Object.fromEntries(
             columns.map((name, i) => {
               const type = types[i];
@@ -182,6 +191,21 @@ export class Store {
       }
       throw new StoreError(400, [{ message: (error as Error).message }]);
     }
+  }
+
+  /**
+   * The value `text` writes for `property` of `resource`, as a filter of `list` reads it
+   * from a URL: a number, `true` or `false`, the text itself for a string. For the
+   * parameters of `query`: what a request sent is text, and this follows the schema.
+   * Throws a 400 on `property` when the text is not such a value, or is missing.
+   */
+  parse(resource: string, property: string, text: string | undefined): string | number | boolean {
+    this.#sync();
+    const parsed = parseProperty(property, text, this.#resourceSchema(resource));
+    if (typeof parsed === "string") {
+      throw new StoreError(400, [{ field: property, message: parsed }]);
+    }
+    return parsed.value;
   }
 
   /** Starts an operation: the source picks up an external change. One that cannot load is a 503 carrying its reason. */

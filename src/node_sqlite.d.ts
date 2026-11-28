@@ -7,6 +7,7 @@ declare module "node:sqlite" {
 
   interface StatementSync {
     all(...anonymousParameters: BindValue[]): Record<string, SQLOutputValue>[];
+    all(namedParameters: Record<string, BindValue>): Record<string, SQLOutputValue>[];
     get(...anonymousParameters: BindValue[]): Record<string, SQLOutputValue> | undefined;
     run(...anonymousParameters: BindValue[]): StatementResultingChanges;
   }
