@@ -207,7 +207,7 @@ server.get("/top-posts", (c) => {
 });
 ```
 
-`store.query` runs one read-only statement and returns `{ columns, rows }`, a column read from a table typed as the REST API returns it (`false`, not `0`). Pass what the request sent as parameters (`:name` with an object, `?` with an array), never inside the SQL.
+`store.query` runs one read-only statement and returns `{ columns, rows }`, a column read from a table typed as the REST API returns it (`false`, not `0`). Pass what the request sent as parameters (`:name` with an object, `?` with an array), never inside the SQL. A mistake in your SQL throws SQLite's error, not a `StoreError`: your app answers a `500` and logs it, the client is not told it sent a bad request.
 
 A value from a URL is a string, and `store.query` doesn't know what a parameter should be. `store.parse(resource, property, text)` reads the text as a filter does, by the property's type: `"true"` is `true` for a boolean, `"10"` is `10` for a number, and anything else is a `400` on the property (`must be true or false`), as is a text left out. It follows the schema: the day `draft` becomes a string, the same line returns `"true"`.
 

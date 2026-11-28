@@ -306,7 +306,6 @@ test("query() runs read-only SQL and returns columns and rows", () => {
     ],
   });
   assert.throws(() => store.query('DELETE FROM "posts"'), writeRefused);
-  assert.throws(() => store.query("SELECT FROM"), status(400));
   assert.equal(store.list("posts").length, 2);
 });
 
@@ -326,11 +325,34 @@ test("query() binds its parameters, named in an object or in order in an array",
     titles(`SELECT "title" FROM "posts" WHERE "title" = :title`, { title: `x" OR 1 = 1 --` }),
     [],
   );
-  assert.throws(() => store.query(sql, { min: 5, draft: false, nope: 1 }), {
-    status: 400,
-    errors: [{ message: "Unknown named parameter 'nope'" }],
-  });
 });
+
+const sqlMistakes: { name: string; sql: string; params?: Record<string, number>; error: RegExp }[] =
+  [
+    { name: "a syntax error", sql: "SELECT FROM", error: /syntax error/ },
+    {
+      name: "an unknown column",
+      sql: `SELECT "nope" FROM "posts"`,
+      error: /no such column: "nope"/,
+    },
+    {
+      name: "an unknown parameter",
+      sql: `SELECT "id" FROM "posts" WHERE "views" >= :min`,
+      params: { min: 5, nope: 1 },
+      error: /Unknown named parameter 'nope'/,
+    },
+  ];
+for (const { name, sql, params, error } of sqlMistakes) {
+  test(`query() throws SQLite's error, not a StoreError, for ${name}`, () => {
+    const { store } = tempStore(blog);
+    assert.throws(
+      () => store.query(sql, params),
+      (thrown: unknown) =>
+        thrown instanceof Error && !(thrown instanceof StoreError) && error.test(thrown.message),
+    );
+    assert.equal(store.list("posts").length, 2); // the authorizer was cleared
+  });
+}
 
 test("parse() reads a text as the property's type, or throws a 400 on the property", () => {
   const { store } = tempStore({

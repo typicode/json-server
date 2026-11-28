@@ -156,7 +156,9 @@ export class Store {
    * values, an object for named ones (`:name`), an array for `?`: what a request sent
    * goes there, never into `sql`. A column read straight from a table comes back as `list`
    * returns it (a boolean, an object, an array); a computed one (`count(*)`,
-   * `json_extract(...)`) as SQLite returns it.
+   * `json_extract(...)`) as SQLite returns it. A statement that writes is a 400; any
+   * other failure (a syntax error, an unknown parameter) throws SQLite's error, not a
+   * `StoreError`: it is a bug of the caller's SQL, not a bad request.
    */
   query(
     sql: string,
@@ -184,12 +186,12 @@ export class Store {
         return { columns, rows };
       });
     } catch (error) {
-      if (hasSqliteCode(error, SQLITE_AUTH)) {
-        throw new StoreError(400, [
-          { message: "only read statements are allowed, write with POST, PUT, PATCH or DELETE" },
-        ]);
-      }
-      throw new StoreError(400, [{ message: (error as Error).message }]);
+      // Anything but a refused write is a mistake in the host app's SQL or parameters, not
+      // in the request: SQLite's error comes back as it is, for the host to see and fix.
+      if (!hasSqliteCode(error, SQLITE_AUTH)) throw error;
+      throw new StoreError(400, [
+        { message: "only read statements are allowed, write with POST, PUT, PATCH or DELETE" },
+      ]);
     }
   }
 
