@@ -5,12 +5,12 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { createApp } from "./app.ts";
-import { tempDb, type Rows } from "./helpers.test.ts";
+import { tempDb } from "./helpers.test.ts";
 import type { ValidationError } from "./json_types.ts";
 
-/** Serves `rows` from a temporary database. `lines` collects the log. */
-function serve(rows: Rows) {
-  const file = tempDb(rows);
+/** Serves a temporary database made by running `sql`. `lines` collects the log. */
+function serve(sql: string) {
+  const file = tempDb(sql);
   const lines: string[] = [];
   const { app, store } = createApp(file, { log: (line) => lines.push(line) });
   return { app, store, file, lines };
@@ -22,20 +22,26 @@ const jsonRequest = (method: string, body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
-const one = { posts: [{ id: 1, title: "Hello" }] };
-const typed = { posts: [{ id: 1, title: "Hello", draft: true, tags: ["a"] }] };
-const seed = {
-  posts: [
-    { id: 1, title: "Hello", draft: false },
-    { id: 2, title: "World", draft: true },
-  ],
-  comments: [{ id: 1, body: "Nice" }],
-};
+const one = `
+  CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT);
+  INSERT INTO posts VALUES (1, 'Hello');
+`;
+const typed = `
+  CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT, draft BOOLEAN, tags ARRAY);
+  INSERT INTO posts VALUES (1, 'Hello', true, '["a"]');
+`;
+const seed = `
+  CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT, draft BOOLEAN);
+  CREATE TABLE comments (id INTEGER PRIMARY KEY, body TEXT);
+  INSERT INTO posts VALUES (1, 'Hello', false), (2, 'World', true);
+  INSERT INTO comments VALUES (1, 'Nice');
+`;
 
 test("GET /:resource returns rows typed by their columns", async () => {
-  const { app } = serve({
-    posts: [{ id: 1, title: "Hello", draft: true, tags: ["a"], meta: { rank: 1 } }],
-  });
+  const { app } = serve(`
+    CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT, draft BOOLEAN, tags ARRAY, meta JSON);
+    INSERT INTO posts VALUES (1, 'Hello', true, '["a"]', '{"rank":1}');
+  `);
   const response = await app.request("/posts");
 
   assert.equal(response.status, 200);
@@ -45,7 +51,7 @@ test("GET /:resource returns rows typed by their columns", async () => {
 });
 
 test("GET / lists each resource as a link", async () => {
-  const { app } = serve({ ...one, comments: [{ id: 1, body: "Nice" }] });
+  const { app } = serve(`${one} CREATE TABLE comments (id INTEGER PRIMARY KEY, body TEXT);`);
   const response = await app.request("/");
 
   assert.equal(response.status, 200);
@@ -103,13 +109,10 @@ test("an unexpected error is a JSON 500 and goes to the log", async () => {
 });
 
 test("GET /:resource passes the query string to the store", async () => {
-  const { app } = serve({
-    posts: [
-      { id: 1, title: "Hello", views: 10, draft: false },
-      { id: 2, title: "World", views: 20, draft: true },
-      { id: 3, title: "Hello", views: 30, draft: false },
-    ],
-  });
+  const { app } = serve(`
+    CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT, views INTEGER, draft BOOLEAN);
+    INSERT INTO posts VALUES (1, 'Hello', 10, false), (2, 'World', 20, true), (3, 'Hello', 30, false);
+  `);
   const response = await app.request("/posts?where.title.eq=Hello&where.draft.eq=false");
 
   assert.equal(response.status, 200);
@@ -328,7 +331,7 @@ test("log prints one line per request with method, path, status, and duration", 
 
 test("createApp exposes a store that shares the app's data", async () => {
   const { app, store } = serve(one);
-  assert.deepEqual(store.list("posts"), one.posts);
+  assert.deepEqual(store.list("posts"), [{ id: 1, title: "Hello" }]);
 
   const created = store.create("posts", { title: "From the store" });
   const response = await app.request(`/posts/${created.id}`);

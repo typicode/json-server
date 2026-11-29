@@ -1,15 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { status, tempStore, type Rows } from "./helpers.test.ts";
+import { status, tempStore } from "./helpers.test.ts";
 import { Store, StoreError } from "./store.ts";
-
-/** Declares `comments` with `postId` referencing `posts`; the test data brings `posts`. */
-const commentOnPost = `CREATE TABLE "comments" (
-  "id" INTEGER PRIMARY KEY,
-  "body" TEXT,
-  "postId" INTEGER REFERENCES "posts"("id")
-);`;
 
 /** What `query` answers to a statement that writes. */
 const writeRefused = {
@@ -17,13 +10,17 @@ const writeRefused = {
   errors: [{ message: "only read statements are allowed, write with POST, PUT, PATCH or DELETE" }],
 };
 
-const blog: Rows = {
-  posts: [
-    { id: 1, title: "Hello", views: 10, draft: false },
-    { id: 2, title: "World", views: 3, draft: true },
-  ],
-  comments: [{ id: 1, body: "Nice", postId: 1 }],
-};
+const blog = `
+  CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT, views INTEGER, draft BOOLEAN);
+  CREATE TABLE comments (id INTEGER PRIMARY KEY, body TEXT, postId INTEGER REFERENCES posts(id));
+  INSERT INTO posts VALUES (1, 'Hello', 10, false), (2, 'World', 3, true);
+  INSERT INTO comments VALUES (1, 'Nice', 1);
+`;
+/** The posts of `blog`, as the store returns them. */
+const posts = [
+  { id: 1, title: "Hello", views: 10, draft: false },
+  { id: 2, title: "World", views: 3, draft: true },
+];
 
 test("resources() lists resource names sorted", () => {
   const { store } = tempStore(blog);
@@ -32,10 +29,10 @@ test("resources() lists resource names sorted", () => {
 
 test("list() returns JSON rows, with a ListParams or URLSearchParams", () => {
   const { store } = tempStore(blog);
-  assert.deepEqual(store.list("posts"), blog.posts);
-  assert.deepEqual(store.list("posts", { where: { draft: { eq: true } } }), [blog.posts[1]]);
+  assert.deepEqual(store.list("posts"), posts);
+  assert.deepEqual(store.list("posts", { where: { draft: { eq: true } } }), [posts[1]]);
   assert.deepEqual(store.list("posts", new URLSearchParams("orderBy.views=asc&limit=1")), [
-    blog.posts[1],
+    posts[1],
   ]);
 });
 
@@ -75,14 +72,14 @@ const filterCases: { name: string; params: string; ids: number[] }[] = [
 
 for (const { name, params, ids } of filterCases) {
   test(`list() runs ${name} against SQLite`, () => {
-    const { store } = tempStore({
-      posts: [
-        { id: 1, title: "Hello", views: 10, draft: false },
-        { id: 2, title: "World", views: 20, draft: true },
-        { id: 3, title: "Hello", views: 30, draft: false },
-        { id: 4, title: null, views: 40, draft: true, tags: ["news", 1] },
-      ],
-    });
+    const { store } = tempStore(`
+      CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT, views INTEGER, draft BOOLEAN, tags ARRAY);
+      INSERT INTO posts VALUES
+        (1, 'Hello', 10, false, NULL),
+        (2, 'World', 20, true, NULL),
+        (3, 'Hello', 30, false, NULL),
+        (4, NULL, 40, true, '["news",1]');
+    `);
     assert.deepEqual(
       store.list("posts", new URLSearchParams(params)).map((row) => row.id),
       ids,
@@ -92,7 +89,7 @@ for (const { name, params, ids } of filterCases) {
 
 test("get() returns one row or throws a 404", () => {
   const { store } = tempStore(blog);
-  assert.deepEqual(store.get("posts", 2), blog.posts[1]);
+  assert.deepEqual(store.get("posts", 2), posts[1]);
   assert.throws(() => store.get("posts", 3), status(404));
   assert.throws(() => store.get("posts", 0), status(404));
   assert.throws(() => store.get("posts", 1.5), status(404));
@@ -125,7 +122,7 @@ for (const { name, call, message } of notFoundCases) {
 }
 
 test("a 404 names no resource when there is none", () => {
-  const { store } = tempStore({});
+  const { store } = tempStore("");
   assert.throws(() => store.list("posts"), {
     status: 404,
     errors: [{ message: 'unknown resource "posts"' }],
@@ -193,7 +190,7 @@ test("remove() deletes the row or throws a 404", () => {
 });
 
 test("writes turn a foreign key failure into a 409", () => {
-  const { store } = tempStore(blog, commentOnPost);
+  const { store } = tempStore(blog);
   assert.throws(() => store.create("comments", { body: "Dangling", postId: 99 }), status(409));
   assert.throws(() => store.remove("posts", 1), status(409)); // a comment points at it
   store.remove("comments", 1);
@@ -209,15 +206,9 @@ CREATE TABLE comments (
   b INTEGER,
   FOREIGN KEY (a, b) REFERENCES posts(a, b)
 );
-CREATE TRIGGER no_fives BEFORE INSERT ON posts WHEN NEW.a = 5 BEGIN SELECT RAISE(ABORT, 'a must not be 5'); END;`;
-
-const linkedData: Rows = {
-  posts: [
-    { id: 1, slug: "hello", a: 1, b: 2 },
-    { id: 2, slug: "two", a: 3, b: 4 },
-  ],
-  comments: [{ id: 1, postId: 1, postSlug: "hello", a: 1, b: 2 }],
-};
+CREATE TRIGGER no_fives BEFORE INSERT ON posts WHEN NEW.a = 5 BEGIN SELECT RAISE(ABORT, 'a must not be 5'); END;
+INSERT INTO posts VALUES (1, 'hello', 1, 2), (2, 'two', 3, 4);
+INSERT INTO comments VALUES (1, 1, 'hello', 1, 2);`;
 
 const constraintCases: {
   name: string;
@@ -277,7 +268,7 @@ const constraintCases: {
 
 for (const { name, call, status, errors } of constraintCases) {
   test(`constraint failure: ${name}`, () => {
-    const { store } = tempStore(linkedData, linked);
+    const { store } = tempStore(linked);
     assert.throws(() => call(store), { status, errors });
   });
 }
@@ -336,9 +327,9 @@ for (const { name, sql, params, error } of sqlMistakes) {
 }
 
 test("parse() reads a text as the property's type, or throws a 400 on the property", () => {
-  const { store } = tempStore({
-    posts: [{ id: 1, title: "Hello", views: 10, draft: false, tags: ["a"] }],
-  });
+  const { store } = tempStore(
+    `CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT, views INTEGER, draft BOOLEAN, tags ARRAY)`,
+  );
 
   const values: [property: string, text: string, value: string | number | boolean][] = [
     ["views", "100", 100],
@@ -367,9 +358,10 @@ test("parse() reads a text as the property's type, or throws a 400 on the proper
 });
 
 test("query() returns a table's columns as list() does, computed ones as SQLite does", () => {
-  const { store } = tempStore({
-    posts: [{ id: 1, draft: true, tags: ["a"], meta: { x: 1 } }],
-  });
+  const { store } = tempStore(`
+    CREATE TABLE posts (id INTEGER PRIMARY KEY, draft BOOLEAN, tags ARRAY, meta JSON);
+    INSERT INTO posts VALUES (1, true, '["a"]', '{"x":1}');
+  `);
   const { rows } = store.query(
     `SELECT p.draft AS isDraft, tags, meta, json_array_length(tags) AS n, draft = 1 AS raw FROM posts p`,
   );

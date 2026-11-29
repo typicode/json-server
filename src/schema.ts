@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 
-import { DatasetError } from "./db.ts";
+import { DatabaseError } from "./db.ts";
 import { propertyType } from "./sql.ts";
 
 export type PropertyType = "string" | "number" | "boolean" | "object" | "array";
@@ -39,7 +39,7 @@ function tableNames(db: DatabaseSync): string[] {
  * declared type (`TEXT`, `REAL` or `INTEGER`, `BOOLEAN`, `JSON` for an object, `ARRAY`;
  * see `propertyType`). Other tables are not resources but stay reachable through
  * `query`. Relations are SQLite's business: a foreign key is declared in the DDL and
- * enforced by the engine, JSON Server only translates its errors. Throws `DatasetError`,
+ * enforced by the engine, JSON Server only translates its errors. Throws `DatabaseError`,
  * each line prefixed by `file`, when a table or a column, of a resource or not, has a
  * name that is not an identifier (`NAME_PATTERN`), or a resource's column type cannot be
  * mapped.
@@ -83,7 +83,7 @@ export function readSchema(db: DatabaseSync, file: string): Map<string, Resource
     schema.set(table, resourceSchema);
   }
 
-  if (errors.length > 0) throw new DatasetError(errors.join("\n"));
+  if (errors.length > 0) throw new DatabaseError(errors.join("\n"));
   return schema;
 }
 

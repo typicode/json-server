@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 
 import {
-  DatasetError,
+  DatabaseError,
   hasSqliteCode,
   readOnly,
   SQLITE_AUTH,
@@ -58,15 +58,13 @@ export class StoreError extends Error {
  * returns.
  */
 export class Store {
+  /** The SQLite connection. `db.close()` discards the store. */
+  readonly db: DatabaseSync;
   readonly #source: SqliteSource;
 
   constructor(source: SqliteSource) {
     this.#source = source;
-  }
-
-  /** The SQLite connection. `db.close()` discards the store. */
-  get db(): DatabaseSync {
-    return this.#source.db;
+    this.db = source.db;
   }
 
   /** Resource names, sorted. */
@@ -209,7 +207,7 @@ export class Store {
     try {
       this.#source.sync();
     } catch (error) {
-      if (!(error instanceof DatasetError)) throw error;
+      if (!(error instanceof DatabaseError)) throw error;
       throw new StoreError(503, [{ message: error.message }]);
     }
   }

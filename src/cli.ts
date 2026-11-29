@@ -9,7 +9,7 @@ import { createAdaptorServer, type ServerType } from "@hono/node-server";
 const pkg: { version: string } = createRequire(import.meta.url)("../package.json");
 
 import { createApp } from "./app.ts";
-import { DatasetError } from "./db.ts";
+import { DatabaseError } from "./db.ts";
 
 const defaultPort = 3000;
 const defaultHost = process.env.HOST ?? "127.0.0.1";
@@ -116,7 +116,7 @@ export async function run(argv: string[] = process.argv.slice(2)): Promise<numbe
   try {
     ({ app, store } = createApp(file, { log }));
   } catch (error) {
-    const message = error instanceof DatasetError ? error.message : "cannot start";
+    const message = error instanceof DatabaseError ? error.message : "cannot start";
     return fail(message);
   }
 

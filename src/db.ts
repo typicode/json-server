@@ -1,7 +1,7 @@
 import { constants, DatabaseSync } from "node:sqlite";
 
 /** The database cannot be served: a file is missing or unreadable, its SQL fails, its tables do not map. */
-export class DatasetError extends Error {}
+export class DatabaseError extends Error {}
 
 /**
  * Opens `path` with foreign keys enforced. A file may be written by another process (a

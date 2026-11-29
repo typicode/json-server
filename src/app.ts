@@ -58,8 +58,8 @@ export type AppOptions = SourceOptions;
 /**
  * Serves the resources of `file`, a SQLite database, as a REST API. A file that does not
  * exist is created from the `.sql` file next to it (see `SqliteSource`). Mount the app
- * under a prefix with `hono.mount(prefix, app.fetch)`. Throws `DatasetError` when the
- * file cannot be created or served.
+ * under a prefix with `hono.mount(prefix, app.fetch)`. Throws an error whose message says
+ * why when the file cannot be created or served.
  */
 export function createApp(
   file: string,

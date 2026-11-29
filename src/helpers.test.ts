@@ -6,8 +6,6 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after } from "node:test";
 
-import { valueType, type JsonObject } from "./json_types.ts";
-import { insertRowSql, toSqlValue } from "./sql.ts";
 import { SqliteSource } from "./sqlite_source.ts";
 import { Store, StoreError, type StoreErrorStatus } from "./store.ts";
 
@@ -23,52 +21,17 @@ export function tempDir(): string {
   return dir;
 }
 
-/** Rows by table, as a test writes its data: `{ posts: [{ id: 1, title: "Hello" }] }`. */
-export type Rows = Record<string, JsonObject[]>;
-
-const COLUMN_TYPE: Record<string, string> = {
-  string: "TEXT",
-  number: "REAL",
-  boolean: "BOOLEAN",
-  object: "JSON",
-  array: "ARRAY",
-};
-
-/** The column type of the first value a property has in `rows`; `TEXT` when it has none. */
-function columnType(rows: readonly JsonObject[], property: string): string {
-  const value = rows.map((row) => row[property]).find((v) => v !== null && v !== undefined);
-  return COLUMN_TYPE[valueType(value)] ?? "TEXT";
-}
-
-/**
- * The path of a temporary `db.sqlite` holding `rows`. `ddl` runs first; a table it does
- * not create gets an `id INTEGER PRIMARY KEY` and one column per property, typed by its
- * first value. Foreign keys are enforced: a parent goes before its children.
- */
-export function tempDb(rows: Rows, ddl = ""): string {
+/** The path of a temporary `db.sqlite` made by running `sql`: its tables and its rows. */
+export function tempDb(sql: string): string {
   const file = path.join(tempDir(), "db.sqlite");
-  const db = new DatabaseSync(file);
-  db.exec(ddl);
-  for (const [table, tableRows] of Object.entries(rows)) {
-    const properties = [...new Set(tableRows.flatMap((row) => Object.keys(row)))];
-    const columns = properties
-      .filter((property) => property !== "id")
-      .map((property) => `"${property}" ${columnType(tableRows, property)}`);
-    db.exec(
-      `CREATE TABLE IF NOT EXISTS "${table}" (${[`"id" INTEGER PRIMARY KEY`, ...columns].join(", ")})`,
-    );
-    for (const row of tableRows) {
-      const keys = Object.keys(row);
-      db.prepare(insertRowSql(table, keys)).run(...keys.map((key) => toSqlValue(row[key])));
-    }
-  }
-  db.close();
+  using db = new DatabaseSync(file);
+  db.exec(sql);
   return file;
 }
 
-/** A store on a temporary database holding `rows` (see `tempDb`). */
-export function tempStore(rows: Rows, ddl?: string): { store: Store } {
-  return { store: new Store(new SqliteSource(tempDb(rows, ddl))) };
+/** A store on a temporary database made by running `sql` (see `tempDb`). */
+export function tempStore(sql: string): { store: Store } {
+  return { store: new Store(new SqliteSource(tempDb(sql))) };
 }
 
 /** For `assert.throws`: the error is a `StoreError` with this status. */

@@ -5,7 +5,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { status, tempDb, tempDir } from "./helpers.test.ts";
-import { DatasetError } from "./db.ts";
+import { DatabaseError } from "./db.ts";
 import { SqliteSource, sqlFileOf } from "./sqlite_source.ts";
 import { Store } from "./store.ts";
 
@@ -31,7 +31,7 @@ const blog = `
 `;
 
 test("the schema comes from the tables, typed by declared column type", () => {
-  const store = new Store(new SqliteSource(tempDb({}, blog)));
+  const store = new Store(new SqliteSource(tempDb(blog)));
   // post_tags has no INTEGER PRIMARY KEY id: not a resource, still there for query().
   assert.deepEqual(store.resources(), ["comments", "posts"]);
   assert.deepEqual(store.get("posts", 1), {
@@ -49,7 +49,7 @@ test("the schema comes from the tables, typed by declared column type", () => {
 });
 
 test("relations are the foreign keys, enforced by SQLite", () => {
-  const store = new Store(new SqliteSource(tempDb({}, blog)));
+  const store = new Store(new SqliteSource(tempDb(blog)));
   assert.throws(() => store.create("comments", { body: "x", postId: null }), {
     status: 400,
     errors: [{ field: "postId", message: "must not be null" }],
@@ -63,7 +63,6 @@ test("any foreign key SQLite accepts is fine: composite, to another column, SET 
   const store = new Store(
     new SqliteSource(
       tempDb(
-        {},
         `
       CREATE TABLE posts (id INTEGER PRIMARY KEY, slug TEXT UNIQUE, a INTEGER, b INTEGER, UNIQUE (a, b));
       CREATE TABLE comments (id INTEGER PRIMARY KEY, postSlug TEXT REFERENCES posts(slug),
@@ -110,8 +109,8 @@ const invalidCases = [
 for (const { name, ddl, message } of invalidCases) {
   test(`SqliteSource rejects ${name}`, () => {
     assert.throws(
-      () => new SqliteSource(tempDb({}, ddl)),
-      (error: unknown) => error instanceof DatasetError && error.message.includes(message),
+      () => new SqliteSource(tempDb(ddl)),
+      (error: unknown) => error instanceof DatabaseError && error.message.includes(message),
     );
   });
 }
@@ -231,7 +230,7 @@ for (const { name, file: base, write, message } of unusableCases) {
     const file = path.join(dir, base);
     if (write !== undefined) writeFileSync(path.join(dir, write[0]), write[1]);
 
-    assert.throws(() => new SqliteSource(file), new DatasetError(message(file, sqlFileOf(file))));
+    assert.throws(() => new SqliteSource(file), new DatabaseError(message(file, sqlFileOf(file))));
     // A failed creation leaves no database, so the next start runs the corrected SQL.
     assert.equal(existsSync(path.join(dir, "db.sqlite")), false);
     assert.equal(existsSync(path.join(dir, "missing.sqlite")), false);
@@ -239,7 +238,7 @@ for (const { name, file: base, write, message } of unusableCases) {
 }
 
 test("writes land in the file", () => {
-  const file = tempDb({}, blog);
+  const file = tempDb(blog);
   const store = new Store(new SqliteSource(file));
   const created = store.create("posts", {
     title: "Second",
@@ -264,7 +263,7 @@ test("writes land in the file", () => {
 });
 
 test("NOT NULL and UNIQUE constraints of the table become 400 and 409 on the column", () => {
-  const store = new Store(new SqliteSource(tempDb({}, blog)));
+  const store = new Store(new SqliteSource(tempDb(blog)));
   const post = {
     title: null,
     slug: "hello",
@@ -285,7 +284,7 @@ test("NOT NULL and UNIQUE constraints of the table become 400 and 409 on the col
 });
 
 test("a migration run elsewhere is picked up by the next operation", () => {
-  const file = tempDb({}, "CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT)");
+  const file = tempDb("CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT)");
   const store = new Store(new SqliteSource(file));
   assert.throws(() => store.get("posts", 1), status(404)); // no rows yet
 
@@ -302,7 +301,7 @@ test("a migration run elsewhere is picked up by the next operation", () => {
 });
 
 test("a migration the schema cannot map is a 503 with the reason, logged, until it is fixed", () => {
-  const file = tempDb({}, "CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT)");
+  const file = tempDb("CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT)");
   const lines: string[] = [];
   const store = new Store(new SqliteSource(file, { log: (line) => lines.push(line) }));
   using migration = new DatabaseSync(file);
@@ -324,7 +323,7 @@ test("a migration the schema cannot map is a 503 with the reason, logged, until 
 test("a CHECK failure from the table is a 400 carrying SQLite's message", () => {
   const store = new Store(
     new SqliteSource(
-      tempDb({}, "CREATE TABLE posts (id INTEGER PRIMARY KEY, views INTEGER CHECK (views >= 0))"),
+      tempDb("CREATE TABLE posts (id INTEGER PRIMARY KEY, views INTEGER CHECK (views >= 0))"),
     ),
   );
   assert.throws(() => store.create("posts", { views: -1 }), {

@@ -11,7 +11,8 @@ import { tempDb, tempDir } from "./helpers.test.ts";
 import { sqlFileOf } from "./sqlite_source.ts";
 
 const binPath = path.join(import.meta.dirname, "bin.ts");
-const seed = { posts: [{ id: 1, title: "Hello" }] };
+const seed = `CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT);
+  INSERT INTO posts VALUES (1, 'Hello');`;
 // Tests that expect `run()` to fail pass `--host 127.0.0.1`: `run()` returns only an exit
 // code, so a server it unexpectedly leaves listening (a `HOST` in the environment that
 // dodges the occupied loopback port) cannot be closed and keeps the runner alive.
