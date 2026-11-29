@@ -1,6 +1,6 @@
 // What the test files share. Named `.test.ts` so the build leaves it out like them; the
 // runner also loads it on its own, as a test file with no test.
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -19,6 +19,13 @@ export function tempDir(): string {
   const dir = mkdtempSync(path.join(tmpdir(), "json-server-"));
   dirs.push(dir);
   return dir;
+}
+
+/** The path of a temporary `db.sql` holding `sql`. */
+export function tempSql(sql: string): string {
+  const file = path.join(tempDir(), "db.sql");
+  writeFileSync(file, sql);
+  return file;
 }
 
 /** The path of a temporary `db.sqlite` made by running `sql`: its tables and its rows. */

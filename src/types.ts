@@ -12,8 +12,8 @@ const TS_TYPE: Record<PropertyType, string> = {
 /**
  * TypeScript for the rows of each resource, as the store returns them: the `Resources`
  * type to give `createApp`. A column is `| null` unless it is `NOT NULL`; what an array or
- * an object holds is unknown to SQLite, so to this. `file` names the database in the
- * header. Names are identifiers (`readSchema`): they are written as they are.
+ * an object holds is unknown to SQLite, so to this. The header names `file`, as it was
+ * passed. Names are identifiers (`readSchema`): they are written as they are.
  */
 export function resourceTypes(source: SqliteSource, file: string): string {
   const notNull = source.db.prepare(`SELECT name FROM pragma_table_info(?) WHERE "notnull" = 1`);

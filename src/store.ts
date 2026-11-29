@@ -65,8 +65,8 @@ type Name<R> = keyof R & string;
  * from a table the same way, and returns computed ones as SQLite does.
  *
  * Every operation starts with `source.sync()`, which picks up a schema changed by a
- * migration; one whose tables no longer map is the 503. A write is in the file when it
- * returns.
+ * migration; one whose tables no longer map is the 503. A write is in the database when
+ * it returns.
  */
 export class Store<R extends Resources = Resources> {
   /** The SQLite connection. `db.close()` discards the store. */

@@ -134,7 +134,7 @@ SQL that fails names the line of its statement (`db.sql:12: NOT NULL constraint 
 
 ### Keep the data
 
-`json-server db.sql` keeps nothing: what the API wrote is gone at the next start. When the data must stay, make a database of the SQL, with SQLite's own tool, and serve that:
+When the data must stay, make a database of the SQL, with SQLite's own tool, and serve that:
 
 ```bash
 sqlite3 db.sqlite < db.sql
@@ -146,7 +146,7 @@ npx json-server db.sqlite
 
 The database is served in place: a write is in the file when the request returns. From then on it is the truth, and `db.sql` is no longer read. Change it with any SQLite tool (`ALTER TABLE …`): JSON Server sees the new schema at the next request, without a restart.
 
-JSON Server never creates or replaces a database: a file that does not exist is refused.
+JSON Server never creates or replaces a database: a file that does not exist is refused. Serve `db.sql` once before you make a database of it: a statement that fails is reported there with its line, where `sqlite3` goes on to the next one. With many rows, put the `INSERT`s between `BEGIN;` and `COMMIT;`: SQLite then writes them to the file in one go, which is far faster.
 
 ### What JSON Server checks, and what it leaves to SQLite
 
@@ -154,10 +154,10 @@ JSON Server checks:
 
 - **A body**: a JSON object, with known properties of the column's type.
 - **A filter**: a known property, an operator its type allows, a value of that type.
-- **A SQL file, when it is served**: no transaction left open, at least one table with an `id INTEGER PRIMARY KEY`, and every `BOOLEAN`, `ARRAY` and `JSON` value being one (`true`, `'["a"]'`, `'{"a":1}'`).
+- **What it serves, at start**, a SQL file or a database: at least one table with an `id INTEGER PRIMARY KEY`, and every `BOOLEAN`, `ARRAY` and `JSON` value being one (`true`, `'["a"]'`, `'{"a":1}'`). In a SQL file, no transaction left open.
 - **Names and types**: tables and columns are plain identifiers (`postId`, `post_id`), and a column has one of the types above: a `BLOB` is refused.
 
-SQLite decides everything else, and JSON Server turns its refusals into `400` and `409`: `NOT NULL`, `UNIQUE`, `CHECK`, foreign keys, triggers, defaults. A database file gets none of the SQL file's checks: what another tool wrote into it is served as it is.
+SQLite decides everything else, and JSON Server turns its refusals into `400` and `409`: `NOT NULL`, `UNIQUE`, `CHECK`, foreign keys, triggers, defaults. What another tool writes into a database after the start is not checked.
 
 ## Options
 
@@ -197,9 +197,9 @@ server.use("/api/*", basicAuth({ username: "admin", password: process.env.ADMIN_
 server.mount("/api", app.fetch);
 ```
 
-`createApp("db.sql")` serves the SQL from memory, as the command does: a new database for each of your tests, and no file to clean up.
-
 A route under that prefix declared after `mount`, or added to `app` itself, is never reached: `/:resource` already answers it. Mount at `/` to serve your routes next to its own, `/top-posts` next to `/posts`.
+
+`createApp` takes what the command takes. `db.sqlite` is the database [made above](#keep-the-data), never created here; `db.sql` is served from memory: a new database for each of your tests, and no file to clean up.
 
 `store` has one method per route, `list`, `get`, `create`, `replace`, `patch`, `remove`, and `count` for the total of a list. It validates and saves like the API does, and throws a `StoreError` with the same `status` and `errors`. Answer it once, for all your routes:
 
@@ -218,7 +218,7 @@ server.onError((error, c) => {
 `json-server types` writes the TypeScript types of your resources, and `createApp` takes them: `store` then knows their names and their rows.
 
 ```bash
-json-server types db.sql > db.types.ts
+json-server types db.sqlite > db.types.ts
 ```
 
 ```ts

@@ -14,9 +14,10 @@ export type SourceOptions = {
  * What a store operates on, by the extension of `file`. A `.sql` file is run into a
  * database in memory: its tables and its first rows, made again at every start, what is
  * written to it gone when the process stops. Any other file is a SQLite database, read
- * and written in place; it is never created here. The schema is read from the tables
- * (`readSchema`) again whenever `sync` finds it changed, so a migration run elsewhere is
- * seen by the next operation.
+ * and written in place; it is never created here. Either is checked at start (`check`):
+ * what it holds is what the API serves. The schema is read from the tables
+ * (`readSchema`) again whenever `sync` finds it changed, so a migration is seen by the
+ * next operation: one run by another tool on a database file, or by the host through `db`.
  */
 export class SqliteSource {
   readonly db: DatabaseSync;
@@ -25,7 +26,7 @@ export class SqliteSource {
   #schema: Map<string, ResourceSchema>;
   #schemaVersion: number;
 
-  /** Throws `DatabaseError` when the SQL fails, or the database cannot be opened or its tables mapped to resources. */
+  /** Throws `DatabaseError` when the SQL fails, or the database cannot be opened or served as it is. */
   constructor(file: string, { log = () => {} }: SourceOptions = {}) {
     this.#file = file;
     this.#log = log;
@@ -39,9 +40,9 @@ export class SqliteSource {
           `(CREATE TABLE, INSERT) in ${sqlFile} and pass that`,
       );
     }
-    if (ext.toLowerCase() === ".sql") {
+    const memory = ext.toLowerCase() === ".sql";
+    if (memory) {
       this.db = memoryDatabase(file);
-      log(`serving ${file} from memory: what is written is not saved`);
     } else {
       // `DatabaseSync` would create a missing file; a typo must not become an empty database.
       if (!existsSync(file)) {
@@ -59,12 +60,14 @@ export class SqliteSource {
     try {
       this.#schemaVersion = schemaVersion(this.db);
       this.#schema = readSchema(this.db, file);
+      check(this.db, this.#schema, file);
     } catch (error) {
       this.db.close(); // nothing keeps it: the constructor throws
       // SQLite opens any file and fails at the first read; a db.yaml lands here.
       if (!hasSqliteCode(error, SQLITE_NOTADB)) throw error;
       throw new DatabaseError(`${file}: not a SQLite database`);
     }
+    if (memory) log(`serving ${file} from memory: what is written is not saved`);
   }
 
   schema(): Map<string, ResourceSchema> {
@@ -72,7 +75,7 @@ export class SqliteSource {
   }
 
   /**
-   * Rereads the schema when it changed: a migration run elsewhere is picked up here.
+   * Rereads the schema when it changed: a migration is picked up here.
    * Checking `schema_version` takes a few microseconds, `readSchema` a query per table.
    * While the new tables cannot be mapped, every operation logs why and throws the
    * `DatabaseError` telling the client: the version is not recorded, so the next one tries
@@ -93,9 +96,9 @@ export class SqliteSource {
 }
 
 /**
- * A database in memory made by running `sqlFile`, once what it made can be served
- * (`check`). Throws `DatabaseError` on the SQL file, with the line of the statement that
- * failed.
+ * A database in memory made by running `sqlFile`. Throws `DatabaseError` on the SQL file:
+ * with the line of the statement that failed, or for a transaction left open, which
+ * SQLite lets pass in silence (the same SQL run into a database file loses its rows).
  */
 function memoryDatabase(sqlFile: string): DatabaseSync {
   let sql: string;
@@ -112,19 +115,9 @@ function memoryDatabase(sqlFile: string): DatabaseSync {
 
   const db = open(":memory:");
   try {
-    run(db, sql, sqlFile);
-  } catch (error) {
-    db.close();
-    throw error;
-  }
-  return db;
-}
-
-/** Runs `sql` into `db` and checks what it made. */
-function run(db: DatabaseSync, sql: string, sqlFile: string): void {
-  try {
     db.exec(sql);
   } catch (error) {
+    db.close();
     const failed = failingStatement(sql);
     throw new DatabaseError(
       failed === undefined
@@ -132,11 +125,15 @@ function run(db: DatabaseSync, sql: string, sqlFile: string): void {
         : `${sqlFile}:${failed.line}: ${failed.message}`,
     );
   }
-  check(db, sqlFile);
+  if (db.isTransaction) {
+    db.close();
+    throw new DatabaseError(`${sqlFile}: a transaction is still open at the end, add COMMIT;`);
+  }
+  return db;
 }
 
-/** The blanks and comments before a statement: SQLite counts them as part of its text. */
-const BLANKS = /^(?:\s+|--[^\n]*|\/\*[\s\S]*?\*\/)*/;
+/** The blanks, comments and stray `;` before a statement: SQLite counts them as part of its text. */
+const BLANKS = /^(?:\s+|;|--[^\n]*|\/\*[\s\S]*?\*\/)*/;
 
 /**
  * The statement of `sql` that fails and the line it starts at, found by running them one
@@ -176,20 +173,15 @@ const VALUE_RULES: Partial<Record<PropertyType, { valid: string; expected: strin
 };
 
 /**
- * Checks what a SQL file made, where SQLite itself would let a mistake pass in silence:
- * a transaction left open (every write of the API would join it, and the same SQL run
- * into a database file loses its rows), no resource at all, a value that is not what its
- * column says (SQLite stores any). Throws
- * `DatabaseError`, one line per problem, each prefixed by `sqlFile`.
+ * Checks what is about to be served, a SQL file's database or a database file, where
+ * SQLite itself lets a mistake pass in silence: no resource at all, a value that is not
+ * what its column says (SQLite stores any, and reading it back fails). Throws
+ * `DatabaseError`, one line per problem, each prefixed by `file`.
  */
-function check(db: DatabaseSync, sqlFile: string): void {
-  if (db.isTransaction) {
-    throw new DatabaseError(`${sqlFile}: a transaction is still open at the end, add COMMIT;`);
-  }
-  const schema = readSchema(db, sqlFile);
+function check(db: DatabaseSync, schema: Map<string, ResourceSchema>, file: string): void {
   if (schema.size === 0) {
     throw new DatabaseError(
-      `${sqlFile}: creates no resource, a resource is a table with an "id INTEGER PRIMARY KEY" ` +
+      `${file}: has no resource, a resource is a table with an "id INTEGER PRIMARY KEY" ` +
         `column (not INT, and not a key under another name)`,
     );
   }
@@ -208,7 +200,7 @@ function check(db: DatabaseSync, sqlFile: string): void {
         .get();
       if (row !== undefined) {
         errors.push(
-          `${sqlFile}: ${table}.${property}: the row with id ${row.id} is not ${rule.expected}`,
+          `${file}: ${table}.${property}: the row with id ${row.id} is not ${rule.expected}`,
         );
       }
     }

@@ -7,7 +7,7 @@ import { writeFileSync } from "node:fs";
 import path from "node:path";
 
 import { run } from "./cli.ts";
-import { tempDb, tempDir } from "./helpers.test.ts";
+import { tempDb, tempDir, tempSql } from "./helpers.test.ts";
 
 const binPath = path.join(import.meta.dirname, "bin.ts");
 const seed = `CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT);
@@ -101,8 +101,7 @@ test("unresolvable --host returns exit code 1", async () => {
 });
 
 test("CLI serves a SQL file from memory, and falls back to a free port when the default is busy", async () => {
-  const file = path.join(tempDir(), "db.sql");
-  writeFileSync(file, seed);
+  const file = tempSql(seed);
   await using _blocker = await occupy(3000);
   const env = { ...process.env };
   delete env.PORT;

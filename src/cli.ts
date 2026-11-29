@@ -92,9 +92,7 @@ export async function run(argv: string[] = process.argv.slice(2)): Promise<numbe
   }
 
   if (values.watch) {
-    return fail(
-      "--watch is not needed: a database is served in place, a SQL file is read at every start",
-    );
+    return fail("--watch is gone: a database is served in place, restart to read a SQL file again");
   }
 
   if (values.version) {

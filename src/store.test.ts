@@ -127,8 +127,9 @@ for (const { name, call, message } of notFoundCases) {
   });
 }
 
-test("a 404 names no resource when there is none", () => {
-  const { store } = tempStore("");
+test("a 404 names no resource when a migration left none", () => {
+  const { store } = tempStore("CREATE TABLE posts (id INTEGER PRIMARY KEY)");
+  store.db.exec("DROP TABLE posts");
   assert.throws(() => store.list("posts"), {
     status: 404,
     errors: [{ message: 'unknown resource "posts"' }],

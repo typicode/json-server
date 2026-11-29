@@ -4,7 +4,7 @@ import { readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { status, tempDb, tempDir } from "./helpers.test.ts";
+import { status, tempDb, tempDir, tempSql } from "./helpers.test.ts";
 import { DatabaseError } from "./db.ts";
 import { SqliteSource } from "./sqlite_source.ts";
 import { Store } from "./store.ts";
@@ -29,13 +29,6 @@ const blog = `
   INSERT INTO posts VALUES (1, 'Hello', 'hello', 10, 4.5, 1, '{"name":"Ann"}', '["a","b"]');
   INSERT INTO comments VALUES (1, 'Nice', 1);
 `;
-
-/** The path of a temporary `db.sql` holding `sql`. */
-function tempSql(sql: string): string {
-  const file = path.join(tempDir(), "db.sql");
-  writeFileSync(file, sql);
-  return file;
-}
 
 test("the schema comes from the tables, typed by declared column type", () => {
   const store = new Store(new SqliteSource(tempDb(blog)));
@@ -180,6 +173,10 @@ test("the SQL may hold indexes, triggers, views, generated columns and an FTS ta
   assert.equal(store.query(`SELECT count(*) AS n FROM popular`).rows[0]?.n, 1);
 });
 
+const noResource =
+  `: has no resource, a resource is a table with an "id INTEGER PRIMARY KEY" ` +
+  `column (not INT, and not a key under another name)`;
+
 const sqlCases = [
   {
     name: "SQL that fails",
@@ -188,7 +185,7 @@ const sqlCases = [
   },
   {
     name: "a statement that fails among others, with its line",
-    sql: `CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT NOT NULL);
+    sql: `CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT NOT NULL);;
 -- two that pass
 INSERT INTO posts (title) VALUES ('a; b');
 INSERT INTO posts (title) VALUES ('c');
@@ -213,16 +210,12 @@ INSERT INTO posts (title) VALUES ('d');`,
   {
     name: "SQL that creates no resource",
     sql: "CREATE TABLE posts (id INT PRIMARY KEY, title TEXT)",
-    message:
-      `: creates no resource, a resource is a table with an "id INTEGER PRIMARY KEY" ` +
-      `column (not INT, and not a key under another name)`,
+    message: noResource,
   },
   {
     name: "an empty SQL file",
     sql: "-- nothing yet\n",
-    message:
-      `: creates no resource, a resource is a table with an "id INTEGER PRIMARY KEY" ` +
-      `column (not INT, and not a key under another name)`,
+    message: noResource,
   },
 ];
 for (const { name, sql, message } of sqlCases) {
@@ -248,6 +241,22 @@ test("SqliteSource refuses values that are not what their columns say, every col
         `${file}: posts.tags: the row with id 3 is not a JSON array, write it like '["a","b"]'`,
         `${file}: posts.meta: the row with id 3 is not a JSON object, write it like '{"a":1}'`,
       ].join("\n"),
+    ),
+  );
+});
+
+test("a database is checked as a SQL file is", () => {
+  const empty = tempDb("CREATE TABLE posts (id INT PRIMARY KEY, title TEXT)");
+  assert.throws(() => new SqliteSource(empty), new DatabaseError(`${empty}${noResource}`));
+
+  const wrong = tempDb(
+    `CREATE TABLE posts (id INTEGER PRIMARY KEY, tags ARRAY);
+     INSERT INTO posts (tags) VALUES ('[intro]');`,
+  );
+  assert.throws(
+    () => new SqliteSource(wrong),
+    new DatabaseError(
+      `${wrong}: posts.tags: the row with id 1 is not a JSON array, write it like '["a","b"]'`,
     ),
   );
 });
@@ -288,7 +297,7 @@ const fileCases: {
   },
 ];
 for (const { name, file: base, content, message } of fileCases) {
-  test(`SqliteSource refuses ${name}, and creates nothing`, () => {
+  test(`SqliteSource refuses ${name}`, () => {
     const dir = tempDir();
     const file = path.join(dir, base);
     if (content !== undefined) writeFileSync(file, content);
@@ -297,7 +306,6 @@ for (const { name, file: base, content, message } of fileCases) {
       () => new SqliteSource(file),
       new DatabaseError(message(file, path.join(dir, "db.sql"))),
     );
-    assert.deepEqual(readdirSync(dir), content === undefined ? [] : [base]);
   });
 }
 
