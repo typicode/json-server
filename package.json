@@ -1,7 +1,7 @@
 {
   "name": "json-server",
   "version": "2.0.0",
-  "description": "Turn a JSON file into a REST API backed by SQLite.",
+  "description": "Turn a SQLite database into a REST API.",
   "keywords": [
     "json",
     "server",
@@ -29,7 +29,7 @@
   "exports": "./dist/index.js",
   "type": "module",
   "scripts": {
-    "dev": "node --watch src/bin.ts db.json",
+    "dev": "node --watch src/bin.ts db.sqlite",
     "build": "rm -rf dist && tsc -p tsconfig.build.json",
     "prepack": "node --run build",
     "typecheck": "tsc --noEmit",

@@ -1,18 +1,6 @@
 import type { PropertyType } from "./schema.ts";
 
-/**
- * What a table and a column may be named, a resource's or not. A name goes as it is into
- * SQL, URLs and the home page, so `readSchema` and `validateDataset` refuse any other.
- */
-export const NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
-
-/** `NAME_PATTERN` in words, to end the message refusing a name. */
-export const NAME_RULE = "use letters, digits and _, not starting with a digit";
-
 export type JsonObject = { [key: string]: unknown };
-
-/** A dataset that already passed `validateDataset`: resource name -> array of row objects. */
-export type Dataset = Record<string, JsonObject[]>;
 
 export function isPlainObject(value: unknown): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);

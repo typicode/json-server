@@ -8,21 +8,16 @@ import { createAdaptorServer, type ServerType } from "@hono/node-server";
 // Both src/bin.ts and dist/bin.js sit one level below package.json.
 const pkg: { version: string } = createRequire(import.meta.url)("../package.json");
 
-import { createApp, isJsonFile } from "./app.ts";
-import { JsonSource } from "./json_source.ts";
-import { DatasetError } from "./source.ts";
+import { createApp } from "./app.ts";
+import { DatasetError } from "./db.ts";
 
 const defaultPort = 3000;
 const defaultHost = process.env.HOST ?? "127.0.0.1";
 
 const helpText = `Usage: json-server <file> [options]
-       json-server export <file.json> <db.sqlite>
 
-  <file> is a .json file, or a SQLite database (any other extension). A JSON file gets
-  its schema (tables, types, relations) from the .schema.sql file next to it, made on the first run.
-
-Commands:
-  export <file.json> <db.sqlite>  Write the JSON file to a new SQLite database and exit
+  <file> is a SQLite database, as in db.sqlite. When it does not exist, it is created
+  from the .sql file next to it (db.sql): its tables and its first rows.
 
 Options:
   -p, --port <port>     HTTP port (default: PORT or 3000; a busy 3000 falls back to a free port)
@@ -90,7 +85,7 @@ export async function run(argv: string[] = process.argv.slice(2)): Promise<numbe
   }
 
   if (values.watch) {
-    return fail("--watch is not needed, the file is always watched");
+    return fail("--watch is not needed, the database is served in place");
   }
 
   if (values.version) {
@@ -100,26 +95,8 @@ export async function run(argv: string[] = process.argv.slice(2)): Promise<numbe
 
   const log = values.quiet ? undefined : (line: string) => process.stdout.write(`${line}\n`);
 
-  if (positionals[0] === "export") {
-    const [, file, target] = positionals;
-    if (file === undefined || target === undefined || positionals.length > 3) {
-      return fail("export takes two arguments, as in: json-server export db.json db.sqlite");
-    }
-    if (values.port !== undefined || values.host !== undefined) {
-      return fail("export serves nothing, it takes no --port or --host");
-    }
-    if (!isJsonFile(file)) return fail(`${file}: export takes a .json file`);
-    try {
-      new JsonSource(file).export(target);
-    } catch (error) {
-      return fail(error instanceof DatasetError ? error.message : "cannot export");
-    }
-    log?.(`exported ${file} to ${target}`);
-    return 0;
-  }
-
   if (!positionals[0]) {
-    return fail("missing <file>, as in: json-server db.json");
+    return fail("missing <file>, as in: json-server db.sqlite");
   }
   if (positionals.length > 1) {
     return fail(`takes one <file>, got ${positionals.length}: ${positionals.join(" ")}`);

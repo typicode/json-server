@@ -1,11 +1,14 @@
 import { constants, DatabaseSync } from "node:sqlite";
 
+/** The database cannot be served: a file is missing or unreadable, its SQL fails, its tables do not map. */
+export class DatasetError extends Error {}
+
 /**
- * Opens `path` (default: a private in-memory database) with foreign keys enforced. A file
- * may be written by another process (a migration, `sqlite3`): rather than fail at once
- * with `SQLITE_BUSY`, wait up to five seconds for its lock.
+ * Opens `path` with foreign keys enforced. A file may be written by another process (a
+ * migration, `sqlite3`): rather than fail at once with `SQLITE_BUSY`, wait up to five
+ * seconds for its lock.
  */
-export function open(path = ":memory:"): DatabaseSync {
+export function open(path: string): DatabaseSync {
   return new DatabaseSync(path, { enableForeignKeyConstraints: true, timeout: 5000 });
 }
 

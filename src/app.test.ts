@@ -1,16 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync } from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 import { createApp } from "./app.ts";
-import { tempJson } from "./helpers.test.ts";
-import { schemaFileOf } from "./json_source.ts";
+import { tempDb, type Rows } from "./helpers.test.ts";
 import type { ValidationError } from "./json_types.ts";
 
-/** Serves `dataset` from a temporary `db.json`. `lines` collects the log. */
-function serve(dataset: unknown) {
-  const { file } = tempJson(dataset);
+/** Serves `rows` from a temporary database. `lines` collects the log. */
+function serve(rows: Rows) {
+  const file = tempDb(rows);
   const lines: string[] = [];
   const { app, store } = createApp(file, { log: (line) => lines.push(line) });
   return { app, store, file, lines };
@@ -32,7 +32,7 @@ const seed = {
   comments: [{ id: 1, body: "Nice" }],
 };
 
-test("GET /:resource returns rows with their original JSON types", async () => {
+test("GET /:resource returns rows typed by their columns", async () => {
   const { app } = serve({
     posts: [{ id: 1, title: "Hello", draft: true, tags: ["a"], meta: { rank: 1 } }],
   });
@@ -98,9 +98,8 @@ test("an unexpected error is a JSON 500 and goes to the log", async () => {
 
   assert.equal(response.status, 500);
   assert.deepEqual(await response.json(), { errors: [{ message: "internal server error" }] });
-  assert.match(lines[0] ?? "", /^created .*db\.schema\.sql$/);
-  assert.match(lines[1] ?? "", /^error: /);
-  assert.match(lines[2] ?? "", /^GET \/posts 500 \d+ms$/);
+  assert.match(lines[0] ?? "", /^error: /);
+  assert.match(lines[1] ?? "", /^GET \/posts 500 \d+ms$/);
 });
 
 test("GET /:resource passes the query string to the store", async () => {
@@ -269,77 +268,47 @@ for (const { method, path, message, allow } of methodCases) {
 }
 
 test(
-  "a write whose save fails returns 500 and logs why",
+  "a write SQLite cannot make returns 500 and logs why",
   { skip: process.getuid?.() === 0 },
   async () => {
     const { app, file, lines } = serve(seed);
     const dir = path.dirname(file);
-    chmodSync(dir, 0o500);
+    chmodSync(dir, 0o500); // no journal can be created next to the database
     try {
       assert.equal((await app.request("/posts/1", { method: "DELETE" })).status, 500);
     } finally {
       chmodSync(dir, 0o700);
     }
-    assert.match(lines[1] ?? "", /^error: .*EACCES/);
-    assert.match(lines[2] ?? "", /^DELETE \/posts\/1 500 \d+ms$/);
+    assert.match(lines[0] ?? "", /^error: /);
+    assert.match(lines[1] ?? "", /^DELETE \/posts\/1 500 \d+ms$/);
   },
 );
 
-const invalidEdits: { name: string; content: string; error: RegExp }[] = [
-  { name: "invalid JSON", content: "{oops", error: /not valid JSON/ },
-  {
-    name: "a type conflict",
-    content: JSON.stringify({ ...seed, posts: [seed.posts[0], { id: 2, title: 42, draft: true }] }),
-    error: /title/,
-  },
-  { name: "a missing file", content: "", error: /ENOENT/ },
-];
-
-for (const { name, content, error } of invalidEdits) {
-  test(`after ${name}, every request gets a 503 with the reason`, async () => {
-    const { app, file } = serve(seed);
-    if (content === "") rmSync(file);
-    else writeFileSync(file, content);
-
-    for (const [target, init] of [
-      ["/posts/1", undefined],
-      ["/posts", undefined],
-      ["/posts/1", { method: "DELETE" }],
-    ] as [string, RequestInit | undefined][]) {
-      const response = await app.request(target, init);
-      assert.equal(response.status, 503);
-      const body = (await response.json()) as { errors: ValidationError[] };
-      assert.match(body.errors[0]?.message ?? "", error);
-    }
-    if (content !== "") assert.equal(readFileSync(file, "utf8"), content);
-  });
+/** A migration, run by another connection, after which `posts` no longer maps to a resource. */
+function breakSchema(file: string): void {
+  using migration = new DatabaseSync(file);
+  migration.exec("ALTER TABLE posts ADD COLUMN data BLOB");
 }
 
-test("log reports each reload once, and an unusable file at each request that hits it", async () => {
+test("after a migration the tables no longer map, every request gets a 503, logged each time", async () => {
   const { app, file, lines } = serve(seed);
   const events = () => lines.filter((line) => !/^[A-Z]+ \/\S* \d{3} \d+ms$/.test(line));
-  const schemaFile = schemaFileOf(file);
+  await app.request("/posts");
+  assert.deepEqual(events(), []);
 
-  await app.request("/posts");
-  await app.request("/posts/1", { method: "DELETE" });
-  assert.deepEqual(events(), [`created ${schemaFile}`]);
-
-  writeFileSync(file, JSON.stringify({ posts: [{ id: 7, title: "Edited", draft: false }] }));
-  await app.request("/posts");
-  await app.request("/posts");
-  assert.deepEqual(events(), [`created ${schemaFile}`, `reloaded ${file}`]);
-
-  // While a file does not load, every request that reaches the store says why.
-  writeFileSync(file, "{oops");
-  await app.request("/posts");
-  await app.request("/posts/7", { method: "DELETE" });
-  assert.equal(events().length, 4);
-  assert.match(events()[2] ?? "", new RegExp(`^${file} is not usable: .*not valid JSON`));
-  assert.match(events()[3] ?? "", new RegExp(`^${file} is not usable: .*not valid JSON`));
-
-  rmSync(file);
-  await app.request("/posts");
-  assert.match(events()[4] ?? "", /is not usable: ENOENT/);
+  breakSchema(file);
+  for (const [target, init] of [
+    ["/posts/1", undefined],
+    ["/posts", undefined],
+    ["/posts/1", { method: "DELETE" }],
+  ] as [string, RequestInit | undefined][]) {
+    const response = await app.request(target, init);
+    assert.equal(response.status, 503);
+    const body = (await response.json()) as { errors: ValidationError[] };
+    assert.match(body.errors[0]?.message ?? "", /is not usable, fix it and retry: .*BLOB/);
+  }
+  assert.equal(events().length, 3);
+  assert.match(events()[0] ?? "", new RegExp(`^${file} is not usable: .*BLOB`));
 });
 
 test("log prints one line per request with method, path, status, and duration", async () => {
@@ -350,12 +319,11 @@ test("log prints one line per request with method, path, status, and duration", 
   await app.request("/posts", { method: "PUT" });
   await app.request("/posts", jsonRequest("POST", { title: "New", draft: true }));
 
-  assert.equal(lines.length, 5);
-  assert.match(lines[0] ?? "", /^created /);
-  assert.match(lines[1] ?? "", /^GET \/posts\?limit=1 200 \d+ms$/);
-  assert.match(lines[2] ?? "", /^DELETE \/users\/1 404 \d+ms$/);
-  assert.match(lines[3] ?? "", /^PUT \/posts 405 \d+ms$/);
-  assert.match(lines[4] ?? "", /^POST \/posts 201 \d+ms$/);
+  assert.equal(lines.length, 4);
+  assert.match(lines[0] ?? "", /^GET \/posts\?limit=1 200 \d+ms$/);
+  assert.match(lines[1] ?? "", /^DELETE \/users\/1 404 \d+ms$/);
+  assert.match(lines[2] ?? "", /^PUT \/posts 405 \d+ms$/);
+  assert.match(lines[3] ?? "", /^POST \/posts 201 \d+ms$/);
 });
 
 test("createApp exposes a store that shares the app's data", async () => {
@@ -380,18 +348,18 @@ test("a row has one URL: its id written any other way is a 404", async () => {
   }
 });
 
-test("a request rejected before it reaches the store does not see an unusable file", async () => {
+test("a request rejected before it reaches the store does not see an unusable database", async () => {
   const { app, file, lines } = serve(one);
-  writeFileSync(file, "{ broken");
+  breakSchema(file);
   const unusable = () => lines.filter((line) => line.includes("is not usable")).length;
 
-  // The request's own fault comes first, and the file is not even looked at.
+  // The request's own fault comes first, and the database is not even looked at.
   assert.equal((await app.request("/posts", { method: "POST", body: "x" })).status, 415);
   assert.equal((await app.request("/posts/abc", { method: "DELETE" })).status, 404);
   assert.equal((await app.request("/posts", { method: "PUT" })).status, 405);
   assert.equal(unusable(), 0);
 
-  // Every operation that reaches the store notices the edit and says so.
+  // Every operation that reaches the store notices the migration and says so.
   assert.equal((await app.request("/posts", jsonRequest("POST", { title: "x" }))).status, 503);
   assert.equal((await app.request("/posts")).status, 503);
   assert.equal(unusable(), 2);

@@ -22,7 +22,7 @@ json-server issues: #1727, #1015, #1276.
 
 ### Reset
 
-Reload the file's original content on demand, so a test suite can restore its fixture between tests. Set aside rather than rejected: it reads as a mock convenience, and every write already lands in the file, so a `POST /_reset` (or a signal) needs a copy of the original taken at start. Small, but not free.
+Recreate the database from its SQL file on demand, so a test suite can restore its fixture between tests. Set aside rather than rejected: it reads as a mock convenience, and deleting the database before a start already does it. Small, but not free.
 
 json-server issues: #872, #115, #1626.
 
@@ -34,7 +34,7 @@ json-server issues: #288, #870, #1610, #589.
 
 ### OpenAPI
 
-`GET /openapi.json` generated from the inferred schema, giving typed clients and Swagger UI for free. Moderate cost, no alternative. Only worth it as a selling point.
+`GET /openapi.json` generated from the tables, giving typed clients and Swagger UI for free. Moderate cost, no alternative. Only worth it as a selling point.
 
 json-server issues: #1236, #1760.
 

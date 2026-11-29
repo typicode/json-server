@@ -1,23 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { createApp } from "./app.ts";
-import { status, tempDir } from "./helpers.test.ts";
-import { JsonSource } from "./json_source.ts";
-import { DatasetError } from "./source.ts";
-import { SqliteSource } from "./sqlite_source.ts";
+import { status, tempDb, tempDir } from "./helpers.test.ts";
+import { DatasetError } from "./db.ts";
+import { SqliteSource, sqlFileOf } from "./sqlite_source.ts";
 import { Store } from "./store.ts";
-
-/** A SQLite file with `ddl` applied, closed, ready to be opened by a source. */
-function makeDb(ddl: string): string {
-  const file = path.join(tempDir(), "db.sqlite");
-  using db = new DatabaseSync(file);
-  db.exec(ddl);
-  return file;
-}
 
 const blog = `
   CREATE TABLE posts (
@@ -41,7 +31,7 @@ const blog = `
 `;
 
 test("the schema comes from the tables, typed by declared column type", () => {
-  const store = new Store(new SqliteSource(makeDb(blog)));
+  const store = new Store(new SqliteSource(tempDb({}, blog)));
   // post_tags has no INTEGER PRIMARY KEY id: not a resource, still there for query().
   assert.deepEqual(store.resources(), ["comments", "posts"]);
   assert.deepEqual(store.get("posts", 1), {
@@ -59,7 +49,7 @@ test("the schema comes from the tables, typed by declared column type", () => {
 });
 
 test("relations are the foreign keys, enforced by SQLite", () => {
-  const store = new Store(new SqliteSource(makeDb(blog)));
+  const store = new Store(new SqliteSource(tempDb({}, blog)));
   assert.throws(() => store.create("comments", { body: "x", postId: null }), {
     status: 400,
     errors: [{ field: "postId", message: "must not be null" }],
@@ -72,13 +62,16 @@ test("relations are the foreign keys, enforced by SQLite", () => {
 test("any foreign key SQLite accepts is fine: composite, to another column, SET DEFAULT", () => {
   const store = new Store(
     new SqliteSource(
-      makeDb(`
+      tempDb(
+        {},
+        `
       CREATE TABLE posts (id INTEGER PRIMARY KEY, slug TEXT UNIQUE, a INTEGER, b INTEGER, UNIQUE (a, b));
       CREATE TABLE comments (id INTEGER PRIMARY KEY, postSlug TEXT REFERENCES posts(slug),
         a INTEGER, b INTEGER, FOREIGN KEY (a, b) REFERENCES posts(a, b));
       CREATE TABLE likes (id INTEGER PRIMARY KEY, postId INTEGER DEFAULT 1 REFERENCES posts(id) ON DELETE SET DEFAULT);
       INSERT INTO posts VALUES (1, 'hello', 1, 2), (2, 'two', 3, 4);
-    `),
+    `,
+      ),
     ),
   );
   assert.deepEqual(store.resources(), ["comments", "likes", "posts"]);
@@ -117,30 +110,136 @@ const invalidCases = [
 for (const { name, ddl, message } of invalidCases) {
   test(`SqliteSource rejects ${name}`, () => {
     assert.throws(
-      () => new SqliteSource(makeDb(ddl)),
+      () => new SqliteSource(tempDb({}, ddl)),
       (error: unknown) => error instanceof DatasetError && error.message.includes(message),
     );
   });
 }
 
-test("SqliteSource does not create a missing file", () => {
-  const dir = tempDir();
-  const file = path.join(dir, "missing.sqlite");
-  assert.throws(() => new SqliteSource(file), DatasetError);
+test("a missing database is created from the .sql file next to it, once", () => {
+  const file = path.join(tempDir(), "db.sqlite");
+  const sqlFile = sqlFileOf(file);
+  writeFileSync(sqlFile, blog);
+  const lines: string[] = [];
+  const log = (line: string) => lines.push(line);
+
+  const store = new Store(new SqliteSource(file, { log }));
+  assert.deepEqual(store.resources(), ["comments", "posts"]);
+  assert.equal(store.get("posts", 1).title, "Hello");
+  store.create("posts", { title: "Second" });
+  store.db.close();
+  assert.deepEqual(lines, [`created ${file} from ${sqlFile}`]);
+
+  // The database is the truth from then on: the SQL is not run again.
+  writeFileSync(sqlFile, "CREATE TABLE users (id INTEGER PRIMARY KEY)");
+  const again = new Store(new SqliteSource(file, { log }));
+  assert.deepEqual(again.resources(), ["comments", "posts"]);
+  assert.equal(again.list("posts").length, 2);
+  assert.equal(lines.length, 1);
 });
 
-test("SqliteSource rejects a file that is not a database, and says which files are JSON", () => {
-  const dir = tempDir();
-  const file = path.join(dir, "db.yaml");
-  writeFileSync(file, "posts: []\n");
-  assert.throws(
-    () => new SqliteSource(file),
-    new DatasetError(`${file}: not a SQLite database, and only a .json file is read as JSON`),
+test("the SQL may hold indexes, triggers, views, generated columns and an FTS table", () => {
+  const file = path.join(tempDir(), "db.sqlite");
+  writeFileSync(
+    sqlFileOf(file),
+    `CREATE TABLE posts (
+       id INTEGER PRIMARY KEY,
+       title TEXT NOT NULL,
+       views REAL DEFAULT 0,
+       createdAt TEXT DEFAULT (datetime('now')),
+       slug TEXT GENERATED ALWAYS AS (lower(title)) VIRTUAL
+     );
+     CREATE INDEX posts_views ON posts(views);
+     CREATE VIEW popular AS SELECT id, title FROM posts WHERE views > 0;
+     CREATE VIRTUAL TABLE posts_fts USING fts5(title);
+     CREATE TRIGGER posts_ai AFTER INSERT ON posts BEGIN
+       INSERT INTO posts_fts(rowid, title) VALUES (NEW.id, NEW.title);
+     END;
+     INSERT INTO posts (title, views) VALUES ('Hello', 1);`,
   );
+  const store = new Store(new SqliteSource(file));
+
+  // Only the plain table is a resource; the generated column is not a property.
+  assert.deepEqual(store.resources(), ["posts"]);
+  const created = store.create("posts", { title: "Fresh Post" });
+  assert.deepEqual(Object.keys(created), ["id", "title", "views", "createdAt"]);
+  assert.equal(created.views, 0);
+  assert.match(String(created.createdAt), /^\d{4}-\d{2}-\d{2} /);
+
+  // The trigger fed the FTS table; it, the view and the generated column answer `query`.
+  assert.deepEqual(store.query(`SELECT rowid FROM posts_fts WHERE posts_fts MATCH 'fresh'`).rows, [
+    { rowid: created.id },
+  ]);
+  assert.deepEqual(
+    store.query(`SELECT slug FROM posts ORDER BY id`).rows.map((r) => r.slug),
+    ["hello", "fresh post"],
+  );
+  assert.equal(store.query(`SELECT count(*) AS n FROM popular`).rows[0]?.n, 1);
 });
+
+const unusableCases: {
+  name: string;
+  /** The file passed, and the `.sql` or other content to write first, in a new directory. */
+  file: string;
+  write?: [name: string, content: string];
+  message: (file: string, sqlFile: string) => string;
+}[] = [
+  {
+    name: "a missing database with no SQL to create it from",
+    file: "missing.sqlite",
+    message: (file, sqlFile) =>
+      `${file}: no such file, and no ${sqlFile} to create it from (CREATE TABLE, INSERT)`,
+  },
+  {
+    name: "SQL that fails",
+    file: "db.sqlite",
+    write: ["db.sql", "CREATE TABL posts (id INTEGER PRIMARY KEY)"],
+    message: (_file, sqlFile) => `${sqlFile}: near "TABL": syntax error`,
+  },
+  {
+    name: "SQL whose tables do not map",
+    file: "db.sqlite",
+    write: ["db.sql", "CREATE TABLE posts (id INTEGER PRIMARY KEY, data BLOB)"],
+    message: (_file, sqlFile) =>
+      `${sqlFile}: posts.data: unsupported column type "BLOB", use TEXT, REAL, INTEGER, BOOLEAN, JSON or ARRAY`,
+  },
+  {
+    name: "a JSON file, which v0 and v1 took",
+    file: "db.json",
+    write: ["db.json", `{ "posts": [] }`],
+    message: (file, sqlFile) =>
+      `${file}: a JSON file is no longer served, write its tables and rows as SQL in ` +
+      `${sqlFile} and pass ${path.join(path.dirname(file), "db.sqlite")}, which is created from it`,
+  },
+  {
+    name: "the SQL file itself",
+    file: "db.sql",
+    write: ["db.sql", "CREATE TABLE posts (id INTEGER PRIMARY KEY)"],
+    message: (file) =>
+      `${file}: this is the SQL a database is created from, pass ${path.join(path.dirname(file), "db.sqlite")}`,
+  },
+  {
+    name: "a file that is not a database",
+    file: "db.yaml",
+    write: ["db.yaml", "posts: []\n"],
+    message: (file) => `${file}: not a SQLite database`,
+  },
+];
+for (const { name, file: base, write, message } of unusableCases) {
+  test(`SqliteSource refuses ${name}, and creates nothing`, () => {
+    const dir = tempDir();
+    const file = path.join(dir, base);
+    if (write !== undefined) writeFileSync(path.join(dir, write[0]), write[1]);
+
+    assert.throws(() => new SqliteSource(file), new DatasetError(message(file, sqlFileOf(file))));
+    // A failed creation leaves no database, so the next start runs the corrected SQL.
+    assert.equal(existsSync(path.join(dir, "db.sqlite")), false);
+    assert.equal(existsSync(path.join(dir, "missing.sqlite")), false);
+  });
+}
 
 test("writes land in the file", () => {
-  const file = makeDb(blog);
+  const file = tempDb({}, blog);
   const store = new Store(new SqliteSource(file));
   const created = store.create("posts", {
     title: "Second",
@@ -165,7 +264,7 @@ test("writes land in the file", () => {
 });
 
 test("NOT NULL and UNIQUE constraints of the table become 400 and 409 on the column", () => {
-  const store = new Store(new SqliteSource(makeDb(blog)));
+  const store = new Store(new SqliteSource(tempDb({}, blog)));
   const post = {
     title: null,
     slug: "hello",
@@ -186,7 +285,7 @@ test("NOT NULL and UNIQUE constraints of the table become 400 and 409 on the col
 });
 
 test("a migration run elsewhere is picked up by the next operation", () => {
-  const file = makeDb("CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT)");
+  const file = tempDb({}, "CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT)");
   const store = new Store(new SqliteSource(file));
   assert.throws(() => store.get("posts", 1), status(404)); // no rows yet
 
@@ -203,7 +302,7 @@ test("a migration run elsewhere is picked up by the next operation", () => {
 });
 
 test("a migration the schema cannot map is a 503 with the reason, logged, until it is fixed", () => {
-  const file = makeDb("CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT)");
+  const file = tempDb({}, "CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT)");
   const lines: string[] = [];
   const store = new Store(new SqliteSource(file, { log: (line) => lines.push(line) }));
   using migration = new DatabaseSync(file);
@@ -222,60 +321,14 @@ test("a migration the schema cannot map is a 503 with the reason, logged, until 
   assert.deepEqual(store.resources(), ["posts"]);
 });
 
-test("createApp serves a SQLite file", async () => {
-  const file = makeDb(blog);
-  const { app } = createApp(file);
-  assert.equal((await app.request("/posts")).status, 200);
-  const response = await app.request("/comments", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ body: "Again", postId: 1 }),
-  });
-  assert.equal(response.status, 201);
-  assert.equal((await app.request("/comments")).status, 200);
-  assert.equal(((await (await app.request("/comments")).json()) as unknown[]).length, 2);
-});
-
 test("a CHECK failure from the table is a 400 carrying SQLite's message", () => {
   const store = new Store(
     new SqliteSource(
-      makeDb("CREATE TABLE posts (id INTEGER PRIMARY KEY, views INTEGER CHECK (views >= 0))"),
+      tempDb({}, "CREATE TABLE posts (id INTEGER PRIMARY KEY, views INTEGER CHECK (views >= 0))"),
     ),
   );
   assert.throws(() => store.create("posts", { views: -1 }), {
     status: 400,
     errors: [{ message: "CHECK constraint failed: views >= 0" }],
   });
-});
-
-test("JsonSource.export writes a database SqliteSource reads back identically", () => {
-  const dir = tempDir();
-  const json = path.join(dir, "db.json");
-  const target = path.join(dir, "out.sqlite");
-  const dataset = {
-    posts: [{ id: 1, title: "Hello", draft: false, author: { name: "Ann" }, tags: ["a"] }],
-    comments: [{ id: 1, body: "Nice", postId: 1 }],
-  };
-  writeFileSync(json, JSON.stringify(dataset));
-  writeFileSync(
-    path.join(dir, "db.schema.sql"),
-    `CREATE TABLE comments (id INTEGER PRIMARY KEY, body TEXT, postId INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE);`,
-  );
-  const source = new JsonSource(json);
-  source.export(target);
-  assert.throws(() => source.export(target), /already exists/);
-
-  const exported = new SqliteSource(target);
-  const store = new Store(exported);
-  assert.throws(() => store.create("comments", { body: "x", postId: 99 }), status(409));
-  assert.deepEqual(store.list("posts"), dataset.posts);
-  assert.deepEqual(store.list("comments"), dataset.comments);
-
-  // The export is the schema file run as is, the inferred table included.
-  using other = new DatabaseSync(target);
-  const ddl = other.prepare("SELECT sql FROM sqlite_master WHERE name = 'posts'").get()?.sql;
-  assert.equal(
-    ddl,
-    'CREATE TABLE "posts" (\n  "id" INTEGER PRIMARY KEY,\n  "title" TEXT,\n  "draft" BOOLEAN,\n  "author" JSON,\n  "tags" ARRAY\n)',
-  );
 });

@@ -1,5 +1,3 @@
-import { extname } from "node:path";
-
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
@@ -8,11 +6,9 @@ import { HTTPException } from "hono/http-exception";
 import { methodNotAllowed } from "hono/method-not-allowed";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 
-import { JsonSource } from "./json_source.ts";
 import { listOf } from "./json_types.ts";
 import { faviconSvg, wordmarkSvg } from "./logo.ts";
-import { SqliteSource } from "./sqlite_source.ts";
-import type { SourceOptions } from "./source.ts";
+import { SqliteSource, type SourceOptions } from "./sqlite_source.ts";
 import { Store, StoreError } from "./store.ts";
 
 /**
@@ -60,10 +56,10 @@ function pathId(c: Context): number {
 export type AppOptions = SourceOptions;
 
 /**
- * Serves the resources of `file`, a `.json` file (with the `.schema.sql` schema file next to it,
- * see `JsonSource`) or a SQLite database, as a REST API. Mount the app under a prefix
- * with `hono.mount(prefix, app.fetch)`. Throws `DatasetError` when the file cannot be
- * loaded.
+ * Serves the resources of `file`, a SQLite database, as a REST API. A file that does not
+ * exist is created from the `.sql` file next to it (see `SqliteSource`). Mount the app
+ * under a prefix with `hono.mount(prefix, app.fetch)`. Throws `DatasetError` when the
+ * file cannot be created or served.
  */
 export function createApp(
   file: string,
@@ -73,8 +69,7 @@ export function createApp(
   /** The operations behind the routes, as methods. */
   store: Store;
 } {
-  const source = isJsonFile(file) ? new JsonSource(file, { log }) : new SqliteSource(file, { log });
-  const store = new Store(source);
+  const store = new Store(new SqliteSource(file, { log }));
   const app = new Hono();
 
   // Outermost, so it times the whole request. A thrown error is logged as a 500.
@@ -250,7 +245,7 @@ function homepageHtml(resources: readonly string[]) {
       </head>
       <body>
         <h1>${raw(wordmarkSvg)}</h1>
-        <p>Turn a JSON file into a REST API backed by SQLite.</p>
+        <p>Turn a SQLite database into a REST API.</p>
         ${list}
         <footer>
           <a href="https://github.com/typicode/json-server">Docs</a> ·
@@ -258,9 +253,4 @@ function homepageHtml(resources: readonly string[]) {
         </footer>
       </body>
     </html> `;
-}
-
-/** A `.json` file is data to mirror; anything else is a SQLite database to serve in place. */
-export function isJsonFile(file: string): boolean {
-  return extname(file).toLowerCase() === ".json";
 }

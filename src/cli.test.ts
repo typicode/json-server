@@ -3,11 +3,12 @@ import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { createServer, type AddressInfo, type Server } from "node:net";
+import { writeFileSync } from "node:fs";
 import path from "node:path";
 
-import { createApp } from "./app.ts";
 import { run } from "./cli.ts";
-import { tempJson } from "./helpers.test.ts";
+import { tempDb, tempDir } from "./helpers.test.ts";
+import { sqlFileOf } from "./sqlite_source.ts";
 
 const binPath = path.join(import.meta.dirname, "bin.ts");
 const seed = { posts: [{ id: 1, title: "Hello" }] };
@@ -66,8 +67,8 @@ async function fetchWithRetry(url: string, init?: RequestInit): Promise<Response
 
 const refusedCases = [
   { name: "no file", args: [] },
-  { name: "two files", args: ["db.json", "other.json"] },
-  { name: "--watch", args: ["db.json", "--watch"] },
+  { name: "two files", args: ["db.sqlite", "other.sqlite"] },
+  { name: "--watch", args: ["db.sqlite", "--watch"] },
 ];
 for (const { name, args } of refusedCases) {
   test(`${name} returns exit code 1 before reading any file`, async () => {
@@ -75,14 +76,17 @@ for (const { name, args } of refusedCases) {
   });
 }
 
-test("invalid dataset file returns exit code 1", async () => {
-  const { file } = tempJson({});
-  const code = await run([file, "--port", "4001"]);
-  assert.equal(code, 1);
+test("a file that cannot be served returns exit code 1", async () => {
+  const dir = tempDir();
+  writeFileSync(path.join(dir, "db.json"), `{ "posts": [] }`);
+  // What v0 and v1 took, and a database that neither exists nor has SQL to come from.
+  for (const name of ["db.json", "missing.sqlite"]) {
+    assert.equal(await run([path.join(dir, name), "--port", "4001", "--host", "127.0.0.1"]), 1);
+  }
 });
 
 test("explicit --port that is busy returns exit code 1", async () => {
-  const { file } = tempJson(seed);
+  const file = tempDb(seed);
   await using blocker = (await occupy(0)) as Server;
   const { port } = blocker.address() as AddressInfo;
   const code = await run([file, "--port", String(port), "--host", "127.0.0.1", "--quiet"]);
@@ -90,14 +94,19 @@ test("explicit --port that is busy returns exit code 1", async () => {
 });
 
 test("unresolvable --host returns exit code 1", async () => {
-  const { file } = tempJson(seed);
+  const file = tempDb(seed);
   // `.invalid` never resolves (RFC 6761), so this fails before any bind on any OS.
   const code = await run([file, "--host", "json-server.invalid", "--port", "4005", "--quiet"]);
   assert.equal(code, 1);
 });
 
-test("CLI falls back to a free port when the default is busy", async () => {
-  const { file } = tempJson(seed);
+test("CLI creates the database from its SQL, and falls back to a free port when the default is busy", async () => {
+  const file = path.join(tempDir(), "db.sqlite");
+  writeFileSync(
+    sqlFileOf(file),
+    `CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT);
+     INSERT INTO posts (title) VALUES ('Hello');`,
+  );
   await using _blocker = await occupy(3000);
   const env = { ...process.env };
   delete env.PORT;
@@ -107,37 +116,19 @@ test("CLI falls back to a free port when the default is busy", async () => {
   const stdout = await waitForListening(child);
   assert.match(
     stdout,
-    /^created .*db\.schema\.sql\njson-server: port 3000 in use, taking a free one\n/,
+    /^created .*db\.sqlite from .*db\.sql\njson-server: port 3000 in use, taking a free one\n/,
   );
   const port = Number(/http:\/\/127\.0\.0\.1:(\d+)/.exec(stdout)?.[1]);
   assert.ok(port > 0 && port !== 3000);
   const response = await fetchWithRetry(`http://127.0.0.1:${port}/posts`);
-  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), [{ id: 1, title: "Hello" }]);
 });
 
 test("Ctrl+C stops the CLI with exit code 130", async () => {
-  const { file } = tempJson(seed);
+  const file = tempDb(seed);
   using child = spawnCli([file, "--port", "4006", "--host", "127.0.0.1"]);
   await waitForListening(child);
   child.kill("SIGINT");
   const [code] = await once(child, "exit");
   assert.equal(code, 130);
-});
-
-test("export writes a SQLite database from the JSON file and exits", async () => {
-  const { file } = tempJson(seed);
-  const target = path.join(path.dirname(file), "out.sqlite");
-  assert.equal(await run(["export", file, target, "--quiet"]), 0);
-  const { app } = createApp(target);
-  const response = await app.request("/posts");
-  assert.deepEqual(await response.json(), [{ id: 1, title: "Hello" }]);
-
-  const other = path.join(path.dirname(file), "x.sqlite");
-  const refused = [
-    ["export", file, target], // would overwrite
-    ["export", target, other], // a SQLite input
-    ["export", file], // no target
-    ["export", file, other, "--port", "4000"], // serves nothing
-  ];
-  for (const args of refused) assert.equal(await run([...args, "--quiet"]), 1, args.join(" "));
 });

@@ -1,24 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
-import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
 
-import { status, tempDir, tempStore } from "./helpers.test.ts";
-import type { Dataset } from "./json_types.ts";
-import { JsonSource, schemaFileOf } from "./json_source.ts";
-import { DatasetError } from "./source.ts";
-import { SqliteSource } from "./sqlite_source.ts";
+import { status, tempStore, type Rows } from "./helpers.test.ts";
 import { Store, StoreError } from "./store.ts";
 
-/** A schema file declaring `comments` with `postId` referencing `posts`; `posts` is inferred. */
+/** Declares `comments` with `postId` referencing `posts`; the test data brings `posts`. */
 const commentOnPost = `CREATE TABLE "comments" (
   "id" INTEGER PRIMARY KEY,
   "body" TEXT,
   "postId" INTEGER REFERENCES "posts"("id")
 );`;
-
-const readFile = (file: string): Dataset => JSON.parse(readFileSync(file, "utf8"));
 
 /** What `query` answers to a statement that writes. */
 const writeRefused = {
@@ -26,7 +17,7 @@ const writeRefused = {
   errors: [{ message: "only read statements are allowed, write with POST, PUT, PATCH or DELETE" }],
 };
 
-const blog: Dataset = {
+const blog: Rows = {
   posts: [
     { id: 1, title: "Hello", views: 10, draft: false },
     { id: 2, title: "World", views: 3, draft: true },
@@ -134,11 +125,7 @@ for (const { name, call, message } of notFoundCases) {
 }
 
 test("a 404 names no resource when there is none", () => {
-  // Only a SQLite file can have no resource: a JSON file needs one.
-  const dir = tempDir();
-  const file = path.join(dir, "db.sqlite");
-  new DatabaseSync(file).close();
-  const store = new Store(new SqliteSource(file));
+  const { store } = tempStore({});
   assert.throws(() => store.list("posts"), {
     status: 404,
     errors: [{ message: 'unknown resource "posts"' }],
@@ -224,7 +211,7 @@ CREATE TABLE comments (
 );
 CREATE TRIGGER no_fives BEFORE INSERT ON posts WHEN NEW.a = 5 BEGIN SELECT RAISE(ABORT, 'a must not be 5'); END;`;
 
-const linkedData: Dataset = {
+const linkedData: Rows = {
   posts: [
     { id: 1, slug: "hello", a: 1, b: 2 },
     { id: 2, slug: "two", a: 3, b: 4 },
@@ -401,13 +388,11 @@ const refusedQueries = [
 ];
 
 test("query() refuses anything but a read, and a later write still works", () => {
-  const { store, file } = tempStore(blog);
-  const before = readFileSync(file, "utf8");
+  const { store } = tempStore(blog);
   for (const sql of refusedQueries) {
     assert.throws(() => store.query(sql), writeRefused, sql);
   }
   assert.equal(store.list("posts").length, 2);
-  assert.equal(readFileSync(file, "utf8"), before);
   store.remove("posts", 2); // the authorizer was cleared
 });
 
@@ -428,84 +413,4 @@ test("query() runs the first statement only, and allows CTEs, recursive ones inc
     ),
     [{ x: 1 }, { x: 2 }, { x: 3 }],
   );
-});
-
-test("JsonSource throws DatasetError on an invalid file", () => {
-  const dir = tempDir();
-  const file = path.join(dir, "db.json");
-  writeFileSync(file, "{ not json");
-  assert.throws(() => new JsonSource(file), DatasetError);
-  assert.throws(() => new JsonSource(path.join(dir, "missing.json")), DatasetError);
-});
-
-test("writes are saved to the file before they return, and are not taken for edits", () => {
-  const lines: string[] = [];
-  const { store, file } = tempStore(blog, undefined, { log: (line) => lines.push(line) });
-  const created = store.create("posts", { title: "Saved", views: 1, draft: false });
-  assert.deepEqual(readFile(file).posts?.at(-1), created);
-
-  store.patch("posts", 1, { views: 99 });
-  assert.equal(readFile(file).posts?.[0]?.views, 99);
-
-  store.remove("posts", 2);
-  assert.deepEqual(
-    readFile(file).posts?.map((p) => p.id),
-    [1, 3],
-  );
-  // Reading the file back after our own saves does not count as a reload.
-  store.list("posts");
-  assert.deepEqual(lines, [`created ${schemaFileOf(file)}`]);
-});
-
-test("a failed write leaves the file untouched", () => {
-  const { store, file } = tempStore(blog, commentOnPost);
-  const before = readFileSync(file, "utf8");
-  assert.throws(() => store.create("comments", { body: "x", postId: 99 }), status(409));
-  assert.throws(() => store.create("posts", { title: 1 }), status(400));
-  assert.equal(readFileSync(file, "utf8"), before);
-});
-
-test("an edit on disk is picked up by the next operation", () => {
-  const lines: string[] = [];
-  const { store, file } = tempStore(blog, undefined, { log: (line) => lines.push(line) });
-  assert.equal(store.list("posts").length, 2);
-
-  writeFileSync(
-    file,
-    JSON.stringify({ posts: [{ id: 7, title: "Edited", views: 0, draft: false }] }),
-  );
-  assert.deepEqual(store.list("posts"), [{ id: 7, title: "Edited", views: 0, draft: false }]);
-  assert.throws(() => store.get("comments", 1), status(404));
-  assert.deepEqual(lines, [`created ${schemaFileOf(file)}`, `reloaded ${file}`]);
-
-  // A write lands on top of the edit, not over it; a new resource in the edit is served.
-  store.create("posts", { title: "After", views: 1, draft: false });
-  assert.deepEqual(
-    readFile(file).posts?.map((p) => p.id),
-    [7, 8],
-  );
-  writeFileSync(file, JSON.stringify({ ...readFile(file), users: [{ id: 1, name: "Ann" }] }));
-  assert.deepEqual(store.resources(), ["comments", "posts", "users"]);
-  assert.deepEqual(store.get("users", 1), { id: 1, name: "Ann" });
-});
-
-test("while the file is invalid, every operation throws a 503 and logs why", () => {
-  const lines: string[] = [];
-  const { store, file } = tempStore(blog, undefined, { log: (line) => lines.push(line) });
-  writeFileSync(file, "{ broken");
-
-  const unusable = (error: unknown) =>
-    error instanceof StoreError &&
-    error.status === 503 &&
-    error.errors[0]?.message.startsWith(`${file} is not usable, fix it and retry:`) === true;
-  assert.throws(() => store.list("posts"), unusable);
-  assert.throws(() => store.create("posts", { title: "x", views: 0, draft: false }), unusable);
-  assert.equal(lines.length, 3);
-  assert.match(lines[1] ?? "", /is not usable: /);
-  assert.match(lines[2] ?? "", /is not usable: /);
-
-  // Fixed: the next operation reloads and writes resume.
-  writeFileSync(file, JSON.stringify(blog));
-  store.create("posts", { title: "Back", views: 0, draft: false });
-  assert.equal(readFile(file).posts?.length, 3);
 });

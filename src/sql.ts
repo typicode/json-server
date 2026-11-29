@@ -1,21 +1,5 @@
 import type { PropertyType, ResourceSchema } from "./schema.ts";
 
-/** The declared column type for a property type. SQLite keeps the name as written; `propertyType` reads it back. */
-export function sqlType(type: PropertyType): "TEXT" | "REAL" | "BOOLEAN" | "JSON" | "ARRAY" {
-  switch (type) {
-    case "string":
-      return "TEXT";
-    case "number":
-      return "REAL";
-    case "boolean":
-      return "BOOLEAN";
-    case "object":
-      return "JSON";
-    case "array":
-      return "ARRAY";
-  }
-}
-
 /**
  * The property type for a declared column type, `undefined` when JSON Server has no type
  * for it (`BLOB`, none). Follows SQLite's own affinity rules for the standard names, plus
@@ -38,23 +22,6 @@ export function propertyType(declared: string): PropertyType | undefined {
     return "number";
   }
   return undefined;
-}
-
-/** Column order for a resource: `id` first, then each property in schema order. */
-export function resourceColumns(schema: ResourceSchema): string[] {
-  return ["id", ...schema.keys()];
-}
-
-/**
- * Builds a `CREATE TABLE` statement for a resource: `"id" INTEGER PRIMARY KEY`, then one
- * column per property with its declared type (`sqlType`), nothing else.
- */
-export function createTableSql(resource: string, schema: ResourceSchema): string {
-  const columns = [`"id" INTEGER PRIMARY KEY`];
-  for (const [property, type] of schema) {
-    columns.push(`"${property}" ${sqlType(type)}`);
-  }
-  return `CREATE TABLE "${resource}" (\n  ${columns.join(",\n  ")}\n)`;
 }
 
 /**
@@ -85,7 +52,7 @@ export function toSqlValue(value: unknown): SqlValue {
   return value as SqlValue;
 }
 
-/** Converts a SQLite value back to its inferred JSON type. */
+/** Converts a SQLite value back to its property's JSON type. */
 export function fromSqlValue(type: PropertyType, value: unknown): unknown {
   if (value === null) return null;
   if (type === "boolean") return value === 1;

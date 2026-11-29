@@ -1,10 +1,18 @@
 import type { DatabaseSync } from "node:sqlite";
 
-import { NAME_PATTERN, NAME_RULE } from "./json_types.ts";
-import { DatasetError } from "./source.ts";
+import { DatasetError } from "./db.ts";
 import { propertyType } from "./sql.ts";
 
 export type PropertyType = "string" | "number" | "boolean" | "object" | "array";
+
+/**
+ * What a table and a column may be named, a resource's or not. A name goes as it is into
+ * SQL, URLs and the home page, so `readSchema` refuses any other.
+ */
+const NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** `NAME_PATTERN` in words, to end the message refusing a name. */
+const NAME_RULE = "use letters, digits and _, not starting with a digit";
 
 /** Property -> type. */
 export type ResourceSchema = Map<string, PropertyType>;
@@ -13,7 +21,7 @@ export type ResourceSchema = Map<string, PropertyType>;
  * The plain tables of the database, in creation order: no view, no virtual table (an
  * FTS index) and none of the shadow tables a virtual table brings along.
  */
-export function tableNames(db: DatabaseSync): string[] {
+function tableNames(db: DatabaseSync): string[] {
   return db
     .prepare(
       `SELECT name FROM sqlite_master
@@ -93,7 +101,7 @@ export type ForeignKey = {
 
 /**
  * The single-column foreign keys of every table, in the order they are declared. SQLite
- * does not say which one failed, a write or a load: this is where both look it up.
+ * does not say which one failed: this is where the store looks it up.
  */
 export function foreignKeys(db: DatabaseSync): ForeignKey[] {
   // SQLite numbers a table's keys from the last declared.

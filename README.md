@@ -14,36 +14,40 @@ Get a full REST API with **zero coding** in **less than 30 seconds** (seriously)
 > - Mounts in a Hono app: the way to production, behind your own routes and auth.
 > - Clearer errors, for people and agents.
 
-- **Start with a JSON file.** Edit it by hand or with your agent.
-- **Add rules in SQL** when you need them: relations, `NOT NULL`, `UNIQUE`, defaults, triggers.
-- **Switch to a SQLite file** when the data grows. Same API.
+- **Start with a SQL file.** Your tables and your first rows, written by hand or by your agent.
+- **Add rules in the same SQL** when you need them: relations, `NOT NULL`, `UNIQUE`, defaults, triggers.
+- **It is a SQLite database** from the first run: the same one in development and in production.
 - **Mount it in a Hono app** for production: your routes and your auth in front, the same data behind.
 
 The `json-server` command is a development server: it has no auth, and whoever reaches it can read and write everything. Production is the last step, [in your own app](#use-it-in-a-hono-app).
 
 > [!CAUTION]
-> v2 has breaking changes. v0 is still available: [v0.17.4](https://github.com/typicode/json-server/tree/v0.17.4).
+> v2 has breaking changes: it no longer reads a `db.json`. v0 is still available: [v0.17.4](https://github.com/typicode/json-server/tree/v0.17.4).
 
 ## Getting started
 
 Requires Node.js 26.10 or later.
 
-Create a `db.json` file:
+Create a `db.sql` file:
 
-```json
-{
-  "posts": [{ "id": 1, "title": "Hello", "draft": false, "tags": ["intro"] }],
-  "comments": [{ "id": 10, "postId": 1, "body": "Nice" }]
-}
+```sql
+CREATE TABLE posts (
+  id INTEGER PRIMARY KEY,
+  title TEXT,
+  draft BOOLEAN,
+  tags ARRAY
+);
+
+INSERT INTO posts (title, draft, tags) VALUES ('Hello', false, '["intro"]');
 ```
 
 Start JSON Server:
 
 ```bash
-npx json-server db.json
+npx json-server db.sqlite
 ```
 
-Go to `http://localhost:3000/posts/1`:
+`db.sqlite` does not exist yet: it is created from `db.sql`. Go to `http://localhost:3000/posts/1`:
 
 ```json
 { "id": 1, "title": "Hello", "draft": false, "tags": ["intro"] }
@@ -55,7 +59,7 @@ Write to it:
 curl -X POST http://localhost:3000/posts -H "Content-Type: application/json" -d '{"title":"Second"}'
 ```
 
-The new post is saved in `db.json`.
+The new post is saved in `db.sqlite`.
 
 ## Routes
 
@@ -68,7 +72,7 @@ PATCH  /posts/1
 DELETE /posts/1
 ```
 
-Bodies are validated against the data's types. Errors list every problem at once:
+Bodies are validated against the columns' types. Errors list every problem at once:
 
 ```json
 {
@@ -102,48 +106,41 @@ For anything query parameters can't express, write the SQL in [a route of your o
 
 ## Schema
 
-On first run, JSON Server writes the tables it inferred to `db.schema.sql`:
+Every table with an `id INTEGER PRIMARY KEY` is a resource, and its columns are the properties:
+
+| Column type       | JSON value |
+| ----------------- | ---------- |
+| `TEXT`            | string     |
+| `INTEGER`, `REAL` | number     |
+| `BOOLEAN`         | boolean    |
+| `JSON`            | object     |
+| `ARRAY`           | array      |
+
+It's plain SQLite, and it's yours. Say in it what the API must refuse:
 
 ```sql
-CREATE TABLE "comments" (
-  "id" INTEGER PRIMARY KEY,
-  "postId" REAL,
-  "body" TEXT
+CREATE TABLE comments (
+  id INTEGER PRIMARY KEY,
+  postId INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  body TEXT NOT NULL
 );
-```
-
-It's plain SQLite, and it's yours. Edit it to say what the data can't:
-
-```diff
- CREATE TABLE "comments" (
-   "id" INTEGER PRIMARY KEY,
--  "postId" REAL,
--  "body" TEXT
-+  "postId" INTEGER NOT NULL REFERENCES "posts"("id") ON DELETE CASCADE,
-+  "body" TEXT NOT NULL
- );
 ```
 
 That's it. The API now refuses a comment without a post (`409`, `{ "field": "postId", "message": "no row with id 99 in \"posts\"" }`), and deleting a post deletes its comments. Anything SQLite supports works the same way: `UNIQUE`, `CHECK`, `DEFAULT`, `COLLATE NOCASE`, triggers, indexes, views, full-text search.
 
-JSON Server only appends new tables to this file. It never changes what you wrote. **Commit both files.**
+`db.sql` is read once, to create a database that does not exist. After that the database is the truth:
 
-## SQLite file
+- While you prototype, edit `db.sql`, delete `db.sqlite` and start again.
+- With data to keep, change the database with any SQLite tool (`ALTER TABLE …`). JSON Server sees the new schema at the next request, without a restart.
 
-For large datasets, and on the way to production, export your JSON file to SQLite and serve that instead:
+With many rows, put the `INSERT`s between `BEGIN;` and `COMMIT;`: SQLite then writes them in one go instead of one by one, which is far faster.
 
-```bash
-json-server export db.json db.sqlite
-json-server db.sqlite
-```
-
-Same API. Run migrations with any SQLite tool. In production, pass the same file to [`createApp`](#use-it-in-a-hono-app) rather than to the command.
+**Commit `db.sql`**, not the database.
 
 ## Options
 
 ```
-json-server <file> [--port 3000] [--host 127.0.0.1] [--quiet]
-json-server export <file.json> <db.sqlite>
+json-server <db.sqlite> [--port 3000] [--host 127.0.0.1] [--quiet]
 ```
 
 ## Use it in a Hono app
@@ -250,7 +247,7 @@ server.get("/search", (c) => {
 JSON Server has no users or auth. Your Hono app does, with any Hono middleware. Here, GitHub login with [`@hono/oauth-providers`](https://github.com/honojs/middleware/tree/main/packages/oauth-providers) and a signed cookie:
 
 ```sql
--- db.schema.sql
+-- db.sql
 CREATE TABLE "users" (
   "id" INTEGER PRIMARY KEY,
   "githubId" INTEGER NOT NULL UNIQUE,
@@ -262,7 +259,7 @@ CREATE TABLE "posts" (
   "title" TEXT,
   "draft" BOOLEAN,
   "tags" ARRAY,
-  "userId" INTEGER NOT NULL REFERENCES "users"("id") -- existing posts need one in db.json
+  "userId" INTEGER NOT NULL REFERENCES "users"("id")
 );
 ```
 
@@ -273,7 +270,7 @@ import { createMiddleware } from "hono/factory";
 import { githubAuth } from "@hono/oauth-providers/github";
 import { createApp } from "json-server";
 
-const { store } = createApp("db.json");
+const { store } = createApp("db.sqlite");
 const secret = process.env.SESSION_SECRET!;
 
 const server = new Hono();

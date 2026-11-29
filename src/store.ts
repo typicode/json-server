@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 
 import {
+  DatasetError,
   hasSqliteCode,
   readOnly,
   SQLITE_AUTH,
@@ -12,7 +13,7 @@ import {
 } from "./db.ts";
 import { isPositiveInteger, listOf, type JsonObject, type ValidationError } from "./json_types.ts";
 import { foreignKeys, type ResourceSchema } from "./schema.ts";
-import { DatasetError, type Source } from "./source.ts";
+import type { SqliteSource } from "./sqlite_source.ts";
 import {
   fromSqlRow,
   fromSqlValue,
@@ -45,27 +46,25 @@ export class StoreError extends Error {
 }
 
 /**
- * The resources of a `Source`, with the same validation and semantics as the HTTP
+ * The resources of a SQLite database, with the same validation and semantics as the HTTP
  * routes: one method per route, throwing a `StoreError` with the status the route
  * would answer (400, 404, 409 or 503), and two without a route, for the host app's own:
  * `query` runs their SQL, `parse` reads a text they received as a property's value. Rows
  * come back as JSON objects, never as raw SQLite rows; `query` types the columns it reads
  * from a table the same way, and returns computed ones as SQLite does.
  *
- * Every operation starts with `source.sync()`, a source that cannot load being the 503;
- * every write ends with `source.persist()`.
+ * Every operation starts with `source.sync()`, which picks up a schema changed by a
+ * migration; one whose tables no longer map is the 503. A write is in the file when it
+ * returns.
  */
 export class Store {
-  readonly #source: Source;
+  readonly #source: SqliteSource;
 
-  constructor(source: Source) {
+  constructor(source: SqliteSource) {
     this.#source = source;
   }
 
-  /**
-   * The source's current SQLite connection. A JSON file reopens one at each reload, so
-   * read it when needed rather than keeping it. `db.close()` discards the store.
-   */
+  /** The SQLite connection. `db.close()` discards the store. */
   get db(): DatabaseSync {
     return this.#source.db;
   }
@@ -113,9 +112,7 @@ export class Store {
       () => this.db.prepare(insertRowSql(resource, columns)).run(...values),
       () => danglingValues(this.db, resource, row),
     );
-    const created = this.#row(resource, schema, Number(result.lastInsertRowid));
-    this.#source.persist();
-    return created;
+    return this.#row(resource, schema, Number(result.lastInsertRowid));
   }
 
   /** Replaces the row `id` with `body`; an `id` in the body must match, a property left out becomes `null`. Returns the new row. */
@@ -147,7 +144,6 @@ export class Store {
       () => references(this.db, resource, id),
     );
     if (result.changes === 0) throw missingRow(resource, id);
-    this.#source.persist();
   }
 
   /**
@@ -208,7 +204,7 @@ export class Store {
     return parsed.value;
   }
 
-  /** Starts an operation: the source picks up an external change. One that cannot load is a 503 carrying its reason. */
+  /** Starts an operation: the source picks up a schema change. One it cannot map is a 503 carrying its reason. */
   #sync(): void {
     try {
       this.#source.sync();
@@ -245,7 +241,7 @@ export class Store {
     return body as JsonObject;
   }
 
-  /** Writes every property of `row` over the row `id`, persists, and returns the row as stored. */
+  /** Writes every property of `row` over the row `id` and returns the row as stored. */
   #update(resource: string, schema: ResourceSchema, id: number, row: JsonObject): JsonObject {
     const values = [...schema.keys()].map((column) => toSqlValue(row[column]));
     const result = this.#write(
@@ -253,9 +249,7 @@ export class Store {
       () => danglingValues(this.db, resource, row),
     );
     if (result.changes === 0) throw missingRow(resource, id);
-    const updated = this.#row(resource, schema, id);
-    this.#source.persist();
-    return updated;
+    return this.#row(resource, schema, id);
   }
 
   #row(resource: string, schema: ResourceSchema, id: number): JsonObject {
