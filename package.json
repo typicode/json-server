@@ -29,7 +29,7 @@
   "exports": "./dist/index.js",
   "type": "module",
   "scripts": {
-    "dev": "node --watch src/bin.ts db.sqlite",
+    "dev": "node --watch src/bin.ts db.sql",
     "build": "rm -rf dist && tsc -p tsconfig.build.json",
     "prepack": "node --run build",
     "typecheck": "tsc --noEmit",

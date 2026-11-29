@@ -56,20 +56,20 @@ function pathId(c: Context): number {
 export type AppOptions = SourceOptions;
 
 /**
- * Serves the resources of `file`, a SQLite database, as a REST API. A file that does not
- * exist is created from the `.sql` file next to it (see `SqliteSource`). Mount the app
- * under a prefix with `hono.mount(prefix, app.fetch)`. Throws an error whose message says
- * why when the file cannot be created or served.
+ * Serves the resources of `file` as a REST API: a SQLite database, read and written in
+ * place, or a `.sql` file, run into a database in memory at every start (see
+ * `SqliteSource`). Mount the app under a prefix with `hono.mount(prefix, app.fetch)`.
+ * Throws an error whose message says why when the file cannot be served.
  */
 export function createApp<R extends Resources = Resources>(
   file: string,
-  { log = () => {}, reset = false }: AppOptions = {},
+  { log = () => {} }: AppOptions = {},
 ): {
   app: Hono;
   /** The operations behind the routes, as methods; `R` types its resources and their rows. */
   store: Store<R>;
 } {
-  const typed = new Store<R>(new SqliteSource(file, { log, reset }));
+  const typed = new Store<R>(new SqliteSource(file, { log }));
   // The routes take a resource's name from the URL: to them the store is untyped.
   const store: Store = typed;
   const app = new Hono();

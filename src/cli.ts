@@ -19,8 +19,9 @@ const defaultHost = process.env.HOST ?? "127.0.0.1";
 const helpText = `Usage: json-server <file> [options]
        json-server types <file>
 
-  <file> is a SQLite database, as in db.sqlite. When it does not exist, it is created
-  from the .sql file next to it (db.sql): its tables and its first rows.
+  <file> is a SQL file, as in db.sql: its tables and its first rows, served from memory
+  and made again at every start. Or a SQLite database, as in db.sqlite: served in place,
+  what is written stays.
 
 Commands:
   types <file>          Print the TypeScript types of its resources, for createApp<Resources>
@@ -28,7 +29,6 @@ Commands:
 Options:
   -p, --port <port>     HTTP port (default: PORT or 3000; a busy 3000 falls back to a free port)
   -H, --host <address>  Listen address (default: HOST or 127.0.0.1)
-      --reset           Create the database again from its .sql file at every start
   -q, --quiet           Print nothing but errors
   -h, --help            Show this help
   -v, --version         Show version
@@ -76,7 +76,6 @@ export async function run(argv: string[] = process.argv.slice(2)): Promise<numbe
         port: { type: "string", short: "p" },
         host: { type: "string", short: "H" },
         quiet: { type: "boolean", short: "q" },
-        reset: { type: "boolean" },
         help: { type: "boolean", short: "h" },
         version: { type: "boolean", short: "v" },
         // json-server v0 and v1 had it: say why it is gone rather than "unknown option".
@@ -93,7 +92,9 @@ export async function run(argv: string[] = process.argv.slice(2)): Promise<numbe
   }
 
   if (values.watch) {
-    return fail("--watch is not needed, the database is served in place");
+    return fail(
+      "--watch is not needed: a database is served in place, a SQL file is read at every start",
+    );
   }
 
   if (values.version) {
@@ -106,11 +107,10 @@ export async function run(argv: string[] = process.argv.slice(2)): Promise<numbe
   if (positionals[0] === "types") {
     const file = positionals[1];
     if (file === undefined || positionals.length > 2) {
-      return fail("types takes one <file>, as in: json-server types db.sqlite > db.types.ts");
+      return fail("types takes one <file>, as in: json-server types db.sql > db.types.ts");
     }
     try {
-      // The types are the output: what the source has to say goes to stderr.
-      const source = new SqliteSource(file, { log: (line) => process.stderr.write(`${line}\n`) });
+      const source = new SqliteSource(file);
       process.stdout.write(resourceTypes(source, file));
       source.db.close();
     } catch (error) {
@@ -120,7 +120,7 @@ export async function run(argv: string[] = process.argv.slice(2)): Promise<numbe
   }
 
   if (!positionals[0]) {
-    return fail("missing <file>, as in: json-server db.sqlite");
+    return fail("missing <file>, as in: json-server db.sql");
   }
   if (positionals.length > 1) {
     return fail(`takes one <file>, got ${positionals.length}: ${positionals.join(" ")}`);
@@ -138,7 +138,7 @@ export async function run(argv: string[] = process.argv.slice(2)): Promise<numbe
   let app;
   let store;
   try {
-    ({ app, store } = createApp(file, { log, reset: values.reset ?? false }));
+    ({ app, store } = createApp(file, { log }));
   } catch (error) {
     const message = error instanceof DatabaseError ? error.message : "cannot start";
     return fail(message);

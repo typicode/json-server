@@ -1,12 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, writeFileSync } from "node:fs";
+import { readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { status, tempDb, tempDir } from "./helpers.test.ts";
 import { DatabaseError } from "./db.ts";
-import { SqliteSource, sqlFileOf } from "./sqlite_source.ts";
+import { SqliteSource } from "./sqlite_source.ts";
 import { Store } from "./store.ts";
 
 const blog = `
@@ -29,6 +29,13 @@ const blog = `
   INSERT INTO posts VALUES (1, 'Hello', 'hello', 10, 4.5, 1, '{"name":"Ann"}', '["a","b"]');
   INSERT INTO comments VALUES (1, 'Nice', 1);
 `;
+
+/** The path of a temporary `db.sql` holding `sql`. */
+function tempSql(sql: string): string {
+  const file = path.join(tempDir(), "db.sql");
+  writeFileSync(file, sql);
+  return file;
+}
 
 test("the schema comes from the tables, typed by declared column type", () => {
   const store = new Store(new SqliteSource(tempDb(blog)));
@@ -115,32 +122,29 @@ for (const { name, ddl, message } of invalidCases) {
   });
 }
 
-test("a missing database is created from the .sql file next to it, once", () => {
-  const file = path.join(tempDir(), "db.sqlite");
-  const sqlFile = sqlFileOf(file);
-  writeFileSync(sqlFile, blog);
+test("a .sql file is served from memory, made again at every start", () => {
+  const file = tempSql(blog);
   const lines: string[] = [];
   const log = (line: string) => lines.push(line);
 
   const store = new Store(new SqliteSource(file, { log }));
   assert.deepEqual(store.resources(), ["comments", "posts"]);
   assert.equal(store.get("posts", 1).title, "Hello");
-  store.create("posts", { title: "Second" });
-  store.db.close();
-  assert.deepEqual(lines, [`created ${file} from ${sqlFile}`]);
+  store.create("posts", { title: "Written" });
+  assert.equal(store.list("posts").length, 2);
+  assert.deepEqual(lines, [`serving ${file} from memory: what is written is not saved`]);
 
-  // The database is the truth from then on: the SQL is not run again.
-  writeFileSync(sqlFile, "CREATE TABLE users (id INTEGER PRIMARY KEY)");
-  const again = new Store(new SqliteSource(file, { log }));
-  assert.deepEqual(again.resources(), ["comments", "posts"]);
-  assert.equal(again.list("posts").length, 2);
-  assert.equal(lines.length, 1);
+  // The SQL changed: the next start serves it, and what was written is gone.
+  writeFileSync(file, `${blog} CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT);`);
+  const again = new Store(new SqliteSource(file));
+  assert.deepEqual(again.resources(), ["comments", "posts", "users"]);
+  assert.equal(again.list("posts").length, 1);
+  // No file is made, next to the SQL or anywhere.
+  assert.deepEqual(readdirSync(path.dirname(file)), ["db.sql"]);
 });
 
 test("the SQL may hold indexes, triggers, views, generated columns and an FTS table", () => {
-  const file = path.join(tempDir(), "db.sqlite");
-  writeFileSync(
-    sqlFileOf(file),
+  const file = tempSql(
     `CREATE TABLE posts (
        id INTEGER PRIMARY KEY,
        title TEXT NOT NULL,
@@ -176,31 +180,15 @@ test("the SQL may hold indexes, triggers, views, generated columns and an FTS ta
   assert.equal(store.query(`SELECT count(*) AS n FROM popular`).rows[0]?.n, 1);
 });
 
-const unusableCases: {
-  name: string;
-  /** The file passed, and the `.sql` or other content to write first, in a new directory. */
-  file: string;
-  write?: [name: string, content: string];
-  message: (file: string, sqlFile: string) => string;
-}[] = [
-  {
-    name: "a missing database with no SQL to create it from",
-    file: "missing.sqlite",
-    message: (file, sqlFile) =>
-      `${file}: no such file, and no ${sqlFile} to create it from (CREATE TABLE, INSERT)`,
-  },
+const sqlCases = [
   {
     name: "SQL that fails",
-    file: "db.sqlite",
-    write: ["db.sql", "CREATE TABL posts (id INTEGER PRIMARY KEY)"],
-    message: (_file, sqlFile) => `${sqlFile}:1: near "TABL": syntax error`,
+    sql: "CREATE TABL posts (id INTEGER PRIMARY KEY)",
+    message: `:1: near "TABL": syntax error`,
   },
   {
     name: "a statement that fails among others, with its line",
-    file: "db.sqlite",
-    write: [
-      "db.sql",
-      `CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT NOT NULL);
+    sql: `CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT NOT NULL);
 -- two that pass
 INSERT INTO posts (title) VALUES ('a; b');
 INSERT INTO posts (title) VALUES ('c');
@@ -208,93 +196,108 @@ INSERT INTO posts (title) VALUES ('c');
 /* and one that does not */
 INSERT INTO posts (title) VALUES (NULL);
 INSERT INTO posts (title) VALUES ('d');`,
-    ],
-    message: (_file, sqlFile) => `${sqlFile}:7: NOT NULL constraint failed: posts.title`,
+    message: ":7: NOT NULL constraint failed: posts.title",
   },
   {
     name: "SQL whose tables do not map",
-    file: "db.sqlite",
-    write: ["db.sql", "CREATE TABLE posts (id INTEGER PRIMARY KEY, data BLOB)"],
-    message: (_file, sqlFile) =>
-      `${sqlFile}: posts.data: unsupported column type "BLOB", use TEXT, REAL, INTEGER, BOOLEAN, JSON or ARRAY`,
+    sql: "CREATE TABLE posts (id INTEGER PRIMARY KEY, data BLOB)",
+    message: `: posts.data: unsupported column type "BLOB", use TEXT, REAL, INTEGER, BOOLEAN, JSON or ARRAY`,
   },
   {
-    name: "SQL that leaves a transaction open, whose rows would be lost",
-    file: "db.sqlite",
-    write: [
-      "db.sql",
-      `CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT);
+    name: "SQL that leaves a transaction open",
+    sql: `CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT);
        BEGIN;
        INSERT INTO posts (title) VALUES ('one');`,
-    ],
-    message: (_file, sqlFile) => `${sqlFile}: a transaction is still open at the end, add COMMIT;`,
+    message: ": a transaction is still open at the end, add COMMIT;",
   },
   {
     name: "SQL that creates no resource",
-    file: "db.sqlite",
-    write: ["db.sql", "CREATE TABLE posts (id INT PRIMARY KEY, title TEXT)"],
-    message: (_file, sqlFile) =>
-      `${sqlFile}: creates no resource, a resource is a table with an "id INTEGER PRIMARY KEY" ` +
+    sql: "CREATE TABLE posts (id INT PRIMARY KEY, title TEXT)",
+    message:
+      `: creates no resource, a resource is a table with an "id INTEGER PRIMARY KEY" ` +
       `column (not INT, and not a key under another name)`,
   },
   {
     name: "an empty SQL file",
-    file: "db.sqlite",
-    write: ["db.sql", "-- nothing yet\n"],
-    message: (_file, sqlFile) =>
-      `${sqlFile}: creates no resource, a resource is a table with an "id INTEGER PRIMARY KEY" ` +
+    sql: "-- nothing yet\n",
+    message:
+      `: creates no resource, a resource is a table with an "id INTEGER PRIMARY KEY" ` +
       `column (not INT, and not a key under another name)`,
   },
-  {
-    name: "values that are not what their columns say, every column at once",
-    file: "db.sqlite",
-    write: [
-      "db.sql",
-      `CREATE TABLE posts (id INTEGER PRIMARY KEY, draft BOOLEAN, tags ARRAY, meta JSON);
-       INSERT INTO posts (draft, tags, meta) VALUES
-         (true, '["a"]', '{"a":1}'),
-         (NULL, NULL, NULL),
-         ('true', '[intro]', '["not an object"]');`,
-    ],
-    message: (_file, sqlFile) =>
+];
+for (const { name, sql, message } of sqlCases) {
+  test(`SqliteSource refuses ${name}`, () => {
+    const file = tempSql(sql);
+    assert.throws(() => new SqliteSource(file), new DatabaseError(`${file}${message}`));
+  });
+}
+
+test("SqliteSource refuses values that are not what their columns say, every column at once", () => {
+  const file = tempSql(
+    `CREATE TABLE posts (id INTEGER PRIMARY KEY, draft BOOLEAN, tags ARRAY, meta JSON);
+     INSERT INTO posts (draft, tags, meta) VALUES
+       (true, '["a"]', '{"a":1}'),
+       (NULL, NULL, NULL),
+       ('true', '[intro]', '["not an object"]');`,
+  );
+  assert.throws(
+    () => new SqliteSource(file),
+    new DatabaseError(
       [
-        `${sqlFile}: posts.draft: the row with id 3 is not a boolean, write true or false`,
-        `${sqlFile}: posts.tags: the row with id 3 is not a JSON array, write it like '["a","b"]'`,
-        `${sqlFile}: posts.meta: the row with id 3 is not a JSON object, write it like '{"a":1}'`,
+        `${file}: posts.draft: the row with id 3 is not a boolean, write true or false`,
+        `${file}: posts.tags: the row with id 3 is not a JSON array, write it like '["a","b"]'`,
+        `${file}: posts.meta: the row with id 3 is not a JSON object, write it like '{"a":1}'`,
       ].join("\n"),
+    ),
+  );
+});
+
+const fileCases: {
+  name: string;
+  /** The file passed, in a new directory, and what to write in it first. */
+  file: string;
+  content?: string;
+  message: (file: string, sqlFile: string) => string;
+}[] = [
+  {
+    name: "a database that does not exist",
+    file: "db.sqlite",
+    message: (file, sqlFile) =>
+      `${file}: no such file, pass a database that exists, or a SQL file to serve ` +
+      `from memory, as in ${sqlFile}`,
+  },
+  {
+    name: "a SQL file that does not exist",
+    file: "db.sql",
+    message: (file) =>
+      `${file}: no such file, write your tables and rows in it (CREATE TABLE, INSERT)`,
   },
   {
     name: "a JSON file, which v0 and v1 took",
     file: "db.json",
-    write: ["db.json", `{ "posts": [] }`],
+    content: `{ "posts": [] }`,
     message: (file, sqlFile) =>
-      `${file}: a JSON file is no longer served, write its tables and rows as SQL in ` +
-      `${sqlFile} and pass ${path.join(path.dirname(file), "db.sqlite")}, which is created from it`,
-  },
-  {
-    name: "the SQL file itself",
-    file: "db.sql",
-    write: ["db.sql", "CREATE TABLE posts (id INTEGER PRIMARY KEY)"],
-    message: (file) =>
-      `${file}: this is the SQL a database is created from, pass ${path.join(path.dirname(file), "db.sqlite")}`,
+      `${file}: a JSON file is no longer served, write its tables and rows as SQL ` +
+      `(CREATE TABLE, INSERT) in ${sqlFile} and pass that`,
   },
   {
     name: "a file that is not a database",
     file: "db.yaml",
-    write: ["db.yaml", "posts: []\n"],
+    content: "posts: []\n",
     message: (file) => `${file}: not a SQLite database`,
   },
 ];
-for (const { name, file: base, write, message } of unusableCases) {
+for (const { name, file: base, content, message } of fileCases) {
   test(`SqliteSource refuses ${name}, and creates nothing`, () => {
     const dir = tempDir();
     const file = path.join(dir, base);
-    if (write !== undefined) writeFileSync(path.join(dir, write[0]), write[1]);
+    if (content !== undefined) writeFileSync(file, content);
 
-    assert.throws(() => new SqliteSource(file), new DatabaseError(message(file, sqlFileOf(file))));
-    // A failed creation leaves no database, so the next start runs the corrected SQL.
-    assert.equal(existsSync(path.join(dir, "db.sqlite")), false);
-    assert.equal(existsSync(path.join(dir, "missing.sqlite")), false);
+    assert.throws(
+      () => new SqliteSource(file),
+      new DatabaseError(message(file, path.join(dir, "db.sql"))),
+    );
+    assert.deepEqual(readdirSync(dir), content === undefined ? [] : [base]);
   });
 }
 
@@ -393,52 +396,10 @@ test("a CHECK failure from the table is a 400 carrying SQLite's message", () => 
   });
 });
 
-test("reset creates the database again from its SQL at every start, or leaves it as it was", () => {
-  const file = path.join(tempDir(), "db.sqlite");
-  const sqlFile = sqlFileOf(file);
-  writeFileSync(sqlFile, blog);
-  const lines: string[] = [];
-  const start = () => new Store(new SqliteSource(file, { reset: true, log: (l) => lines.push(l) }));
-
-  const first = start();
-  first.create("posts", { title: "Written" });
-  first.db.close();
-
-  // The SQL changed: the next start serves it, and what was written is gone.
-  writeFileSync(sqlFile, `${blog} CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT);`);
-  const second = start();
-  assert.deepEqual(second.resources(), ["comments", "posts", "users"]);
-  assert.equal(second.list("posts").length, 1);
-  second.db.close();
-  assert.deepEqual(lines, [`created ${file} from ${sqlFile}`, `recreated ${file} from ${sqlFile}`]);
-
-  // SQL that fails leaves the database there.
-  writeFileSync(sqlFile, "CREATE TABL posts");
-  assert.throws(start, DatabaseError);
-  assert.deepEqual(new Store(new SqliteSource(file)).resources(), ["comments", "posts", "users"]);
+test("a database that cannot be opened says so, naming it", () => {
+  const dir = tempDir();
+  assert.throws(
+    () => new SqliteSource(dir),
+    new DatabaseError(`${dir}: unable to open database file`),
+  );
 });
-
-test(
-  "a database that cannot be opened or written says so, naming it",
-  { skip: process.getuid?.() === 0 },
-  () => {
-    const dir = tempDir();
-    assert.throws(
-      () => new SqliteSource(dir),
-      new DatabaseError(`${dir}: unable to open database file`),
-    );
-
-    // The SQL is fine: it is the folder that takes no new file.
-    const file = path.join(dir, "db.sqlite");
-    writeFileSync(sqlFileOf(file), blog);
-    chmodSync(dir, 0o500);
-    try {
-      assert.throws(
-        () => new SqliteSource(file),
-        new DatabaseError(`${file}: cannot be created: unable to open database file`),
-      );
-    } finally {
-      chmodSync(dir, 0o700);
-    }
-  },
-);

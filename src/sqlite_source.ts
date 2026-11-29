@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join, parse } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
@@ -6,26 +6,15 @@ import { DatabaseError, hasSqliteCode, open, SQLITE_NOTADB } from "./db.ts";
 import { readSchema, type PropertyType, type ResourceSchema } from "./schema.ts";
 
 export type SourceOptions = {
-  /** Receives one line per notable event (a database created, an unusable schema). Default: silent. */
+  /** Receives one line per notable event (SQL served from memory, an unusable schema). Default: silent. */
   log?: (line: string) => void;
-  /**
-   * Creates the database again from its SQL file at start, in place of the one there: for
-   * development, where the SQL changes, and for a test's fixture. SQL that fails leaves
-   * the database as it was. Default: false, the SQL file only creates a missing database.
-   */
-  reset?: boolean;
 };
 
-/** The SQL file a database is created from: same directory and name, `.sql` extension. */
-export function sqlFileOf(file: string): string {
-  const { dir, name } = parse(file);
-  return join(dir, `${name}.sql`);
-}
-
 /**
- * A SQLite database file, read and written in place. A file that does not exist is
- * created once from the `.sql` file next to it (`sqlFileOf`): its tables and its first
- * rows; `reset` creates it again at every start. Its schema is read from its tables
+ * What a store operates on, by the extension of `file`. A `.sql` file is run into a
+ * database in memory: its tables and its first rows, made again at every start, what is
+ * written to it gone when the process stops. Any other file is a SQLite database, read
+ * and written in place; it is never created here. The schema is read from the tables
  * (`readSchema`) again whenever `sync` finds it changed, so a migration run elsewhere is
  * seen by the next operation.
  */
@@ -36,38 +25,36 @@ export class SqliteSource {
   #schema: Map<string, ResourceSchema>;
   #schemaVersion: number;
 
-  /** Throws `DatabaseError` when the file cannot be created, opened, or its tables mapped to resources. */
-  constructor(file: string, { log = () => {}, reset = false }: SourceOptions = {}) {
+  /** Throws `DatabaseError` when the SQL fails, or the database cannot be opened or its tables mapped to resources. */
+  constructor(file: string, { log = () => {} }: SourceOptions = {}) {
     this.#file = file;
     this.#log = log;
 
-    // What v0 and v1 took, and what the database is made from: say what to pass instead.
     const { dir, name, ext } = parse(file);
-    const sqlFile = sqlFileOf(file);
-    const database = join(dir, `${name}.sqlite`);
+    const sqlFile = join(dir, `${name}.sql`);
     if (ext.toLowerCase() === ".json") {
+      // What v0 and v1 took: say what to pass instead.
       throw new DatabaseError(
-        `${file}: a JSON file is no longer served, write its tables and rows as SQL in ` +
-          `${sqlFile} and pass ${database}, which is created from it`,
+        `${file}: a JSON file is no longer served, write its tables and rows as SQL ` +
+          `(CREATE TABLE, INSERT) in ${sqlFile} and pass that`,
       );
     }
     if (ext.toLowerCase() === ".sql") {
-      throw new DatabaseError(
-        `${file}: this is the SQL a database is created from, pass ${database}`,
-      );
-    }
-
-    // `DatabaseSync` would create a missing file; a typo must not become an empty database.
-    const exists = existsSync(file);
-    if (reset || !exists) {
-      create(file, sqlFile, exists);
-      log(`${exists ? "recreated" : "created"} ${file} from ${sqlFile}`);
-    }
-
-    try {
-      this.db = open(file);
-    } catch (error) {
-      throw new DatabaseError(`${file}: ${(error as Error).message}`); // a folder, no permission
+      this.db = memoryDatabase(file);
+      log(`serving ${file} from memory: what is written is not saved`);
+    } else {
+      // `DatabaseSync` would create a missing file; a typo must not become an empty database.
+      if (!existsSync(file)) {
+        throw new DatabaseError(
+          `${file}: no such file, pass a database that exists, or a SQL file to serve ` +
+            `from memory, as in ${sqlFile}`,
+        );
+      }
+      try {
+        this.db = open(file);
+      } catch (error) {
+        throw new DatabaseError(`${file}: ${(error as Error).message}`); // a folder, no permission
+      }
     }
     try {
       this.#schemaVersion = schemaVersion(this.db);
@@ -106,44 +93,35 @@ export class SqliteSource {
 }
 
 /**
- * Creates the database `file` by running `sqlFile`, in place of the one there when it
- * `exists`. It is built under another name and renamed once its SQL ran and what it made
- * can be served (`check`): a failure leaves no file, or the database as it was, so the
- * next start runs the corrected SQL. Throws `DatabaseError`: on the SQL file, with the
- * line of the statement that failed, or on the database when it cannot be written.
+ * A database in memory made by running `sqlFile`, once what it made can be served
+ * (`check`). Throws `DatabaseError` on the SQL file, with the line of the statement that
+ * failed.
  */
-function create(file: string, sqlFile: string, exists: boolean): void {
+function memoryDatabase(sqlFile: string): DatabaseSync {
   let sql: string;
   try {
     sql = readFileSync(sqlFile, "utf8");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-      throw new DatabaseError(`${sqlFile}: ${(error as Error).message}`);
-    }
+    const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
     throw new DatabaseError(
-      exists
-        ? `${sqlFile}: no such file, ${file} is created again from it (CREATE TABLE, INSERT)`
-        : `${file}: no such file, and no ${sqlFile} to create it from (CREATE TABLE, INSERT)`,
+      missing
+        ? `${sqlFile}: no such file, write your tables and rows in it (CREATE TABLE, INSERT)`
+        : `${sqlFile}: ${(error as Error).message}`,
     );
   }
 
-  const temp = `${file}.${process.pid}.tmp`;
+  const db = open(":memory:");
   try {
-    build(temp, sql, sqlFile);
-    // What the database replaced left behind would be read as the new one's.
-    for (const suffix of ["-journal", "-wal", "-shm"]) rmSync(`${file}${suffix}`, { force: true });
-    renameSync(temp, file);
+    run(db, sql, sqlFile);
   } catch (error) {
-    rmSync(temp, { force: true });
-    if (error instanceof DatabaseError) throw error;
-    // Not the SQL: the temporary file or the rename, so the folder.
-    throw new DatabaseError(`${file}: cannot be created: ${(error as Error).message}`);
+    db.close();
+    throw error;
   }
+  return db;
 }
 
-/** Runs `sql` into a new database at `path` and checks what it made; closed when it returns. */
-function build(path: string, sql: string, sqlFile: string): void {
-  using db = open(path);
+/** Runs `sql` into `db` and checks what it made. */
+function run(db: DatabaseSync, sql: string, sqlFile: string): void {
   try {
     db.exec(sql);
   } catch (error) {
@@ -199,8 +177,9 @@ const VALUE_RULES: Partial<Record<PropertyType, { valid: string; expected: strin
 
 /**
  * Checks what a SQL file made, where SQLite itself would let a mistake pass in silence:
- * a transaction left open (its rows are gone when the connection closes), no resource at
- * all, a value that is not what its column says (SQLite stores any). Throws
+ * a transaction left open (every write of the API would join it, and the same SQL run
+ * into a database file loses its rows), no resource at all, a value that is not what its
+ * column says (SQLite stores any). Throws
  * `DatabaseError`, one line per problem, each prefixed by `sqlFile`.
  */
 function check(db: DatabaseSync, sqlFile: string): void {

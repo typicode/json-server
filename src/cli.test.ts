@@ -8,7 +8,6 @@ import path from "node:path";
 
 import { run } from "./cli.ts";
 import { tempDb, tempDir } from "./helpers.test.ts";
-import { sqlFileOf } from "./sqlite_source.ts";
 
 const binPath = path.join(import.meta.dirname, "bin.ts");
 const seed = `CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT);
@@ -80,7 +79,7 @@ for (const { name, args } of refusedCases) {
 test("a file that cannot be served returns exit code 1", async () => {
   const dir = tempDir();
   writeFileSync(path.join(dir, "db.json"), `{ "posts": [] }`);
-  // What v0 and v1 took, and a database that neither exists nor has SQL to come from.
+  // What v0 and v1 took, and a database that does not exist.
   for (const name of ["db.json", "missing.sqlite"]) {
     assert.equal(await run([path.join(dir, name), "--port", "4001", "--host", "127.0.0.1"]), 1);
   }
@@ -101,13 +100,9 @@ test("unresolvable --host returns exit code 1", async () => {
   assert.equal(code, 1);
 });
 
-test("CLI creates the database from its SQL, and falls back to a free port when the default is busy", async () => {
-  const file = path.join(tempDir(), "db.sqlite");
-  writeFileSync(
-    sqlFileOf(file),
-    `CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT);
-     INSERT INTO posts (title) VALUES ('Hello');`,
-  );
+test("CLI serves a SQL file from memory, and falls back to a free port when the default is busy", async () => {
+  const file = path.join(tempDir(), "db.sql");
+  writeFileSync(file, seed);
   await using _blocker = await occupy(3000);
   const env = { ...process.env };
   delete env.PORT;
@@ -117,7 +112,7 @@ test("CLI creates the database from its SQL, and falls back to a free port when 
   const stdout = await waitForListening(child);
   assert.match(
     stdout,
-    /^created .*db\.sqlite from .*db\.sql\njson-server: port 3000 in use, taking a free one\n/,
+    /^serving .*db\.sql from memory: .*\njson-server: port 3000 in use, taking a free one\n/,
   );
   const port = Number(/http:\/\/127\.0\.0\.1:(\d+)/.exec(stdout)?.[1]);
   assert.ok(port > 0 && port !== 3000);

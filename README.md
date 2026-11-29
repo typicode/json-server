@@ -16,7 +16,7 @@ Get a full REST API with **zero coding** in **less than 30 seconds** (seriously)
 
 - **Start with a SQL file.** Your tables and your first rows, written by hand or by your agent.
 - **Add rules in the same SQL** when you need them: relations, `NOT NULL`, `UNIQUE`, defaults, triggers.
-- **It is a SQLite database** from the first run: the same one in development and in production.
+- **It is SQLite from the first run**, in memory. Make it a database file when the data must stay: the same SQL, the same API.
 - **Mount it in a Hono app** for production: your routes and your auth in front, the same data behind.
 
 The `json-server` command is a development server: it has no auth, and whoever reaches it can read and write everything. Production is the last step, [in your own app](#use-it-in-a-hono-app).
@@ -44,10 +44,10 @@ INSERT INTO posts (title, draft, tags) VALUES ('Hello', false, '["intro"]');
 Start JSON Server:
 
 ```bash
-npx json-server db.sqlite
+npx json-server db.sql
 ```
 
-`db.sqlite` does not exist yet: it is created from `db.sql`. Go to `http://localhost:3000/posts/1`:
+Go to `http://localhost:3000/posts/1`:
 
 ```json
 { "id": 1, "title": "Hello", "draft": false, "tags": ["intro"] }
@@ -59,7 +59,7 @@ Write to it:
 curl -X POST http://localhost:3000/posts -H "Content-Type: application/json" -d '{"title":"Second"}'
 ```
 
-The new post is saved in `db.sqlite`.
+The new post is there until the server stops: `db.sql` is served from memory, and every start begins from it again. Change `db.sql`, restart, and the API follows. [Keep the data](#keep-the-data) when you need to.
 
 ## Routes
 
@@ -130,16 +130,23 @@ CREATE TABLE comments (
 
 That's it. The API now refuses a comment without a post (`409`, `{ "field": "postId", "message": "no row with id 99 in \"posts\"" }`), and deleting a post deletes its comments. Anything SQLite supports works the same way: `UNIQUE`, `CHECK`, `DEFAULT`, `COLLATE NOCASE`, triggers, indexes, views, full-text search.
 
-`db.sql` is read once, to create a database that does not exist. After that the database is the truth:
+SQL that fails names the line of its statement (`db.sql:12: NOT NULL constraint failed: posts.title`).
 
-- While you prototype, start with `--reset`: the database is created again from `db.sql` at every start. What the API wrote is gone.
-- With data to keep, change the database with any SQLite tool (`ALTER TABLE …`). JSON Server sees the new schema at the next request, without a restart.
+### Keep the data
 
-SQL that fails names the line of its statement (`db.sql:12: NOT NULL constraint failed: posts.title`), and nothing is created or replaced.
+`json-server db.sql` keeps nothing: what the API wrote is gone at the next start. When the data must stay, make a database of the SQL, with SQLite's own tool, and serve that:
 
-With many rows, put the `INSERT`s between `BEGIN;` and `COMMIT;`: SQLite then writes them in one go instead of one by one, which is far faster.
+```bash
+sqlite3 db.sqlite < db.sql
+```
 
-**Commit `db.sql`**, not the database.
+```bash
+npx json-server db.sqlite
+```
+
+The database is served in place: a write is in the file when the request returns. From then on it is the truth, and `db.sql` is no longer read. Change it with any SQLite tool (`ALTER TABLE …`): JSON Server sees the new schema at the next request, without a restart.
+
+JSON Server never creates or replaces a database: a file that does not exist is refused.
 
 ### What JSON Server checks, and what it leaves to SQLite
 
@@ -147,16 +154,16 @@ JSON Server checks:
 
 - **A body**: a JSON object, with known properties of the column's type.
 - **A filter**: a known property, an operator its type allows, a value of that type.
-- **`db.sql`, when it creates the database**: no transaction left open, at least one table with an `id INTEGER PRIMARY KEY`, and every `BOOLEAN`, `ARRAY` and `JSON` value being one (`true`, `'["a"]'`, `'{"a":1}'`).
+- **A SQL file, when it is served**: no transaction left open, at least one table with an `id INTEGER PRIMARY KEY`, and every `BOOLEAN`, `ARRAY` and `JSON` value being one (`true`, `'["a"]'`, `'{"a":1}'`).
 - **Names and types**: tables and columns are plain identifiers (`postId`, `post_id`), and a column has one of the types above: a `BLOB` is refused.
 
-SQLite decides everything else, and JSON Server turns its refusals into `400` and `409`: `NOT NULL`, `UNIQUE`, `CHECK`, foreign keys, triggers, defaults. What another tool writes into the database later is not checked.
+SQLite decides everything else, and JSON Server turns its refusals into `400` and `409`: `NOT NULL`, `UNIQUE`, `CHECK`, foreign keys, triggers, defaults. A database file gets none of the SQL file's checks: what another tool wrote into it is served as it is.
 
 ## Options
 
 ```
-json-server <db.sqlite> [--port 3000] [--host 127.0.0.1] [--reset] [--quiet]
-json-server types <db.sqlite>
+json-server <db.sql | db.sqlite> [--port 3000] [--host 127.0.0.1] [--quiet]
+json-server types <db.sql | db.sqlite>
 ```
 
 ## Use it in a Hono app
@@ -190,6 +197,8 @@ server.use("/api/*", basicAuth({ username: "admin", password: process.env.ADMIN_
 server.mount("/api", app.fetch);
 ```
 
+`createApp("db.sql")` serves the SQL from memory, as the command does: a new database for each of your tests, and no file to clean up.
+
 A route under that prefix declared after `mount`, or added to `app` itself, is never reached: `/:resource` already answers it. Mount at `/` to serve your routes next to its own, `/top-posts` next to `/posts`.
 
 `store` has one method per route, `list`, `get`, `create`, `replace`, `patch`, `remove`, and `count` for the total of a list. It validates and saves like the API does, and throws a `StoreError` with the same `status` and `errors`. Answer it once, for all your routes:
@@ -209,7 +218,7 @@ server.onError((error, c) => {
 `json-server types` writes the TypeScript types of your resources, and `createApp` takes them: `store` then knows their names and their rows.
 
 ```bash
-json-server types db.sqlite > db.types.ts
+json-server types db.sql > db.types.ts
 ```
 
 ```ts
