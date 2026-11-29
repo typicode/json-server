@@ -14,18 +14,6 @@ Roughly 60 lines.
 
 json-server issues: #482, #860, #487, #310, #885.
 
-### Total count for paged lists
-
-`X-Total-Count` (or equivalent) on `GET /:resource`, so a client can draw pagination. One `count(*)` with the same `WHERE`, about ten lines.
-
-json-server issues: #1727, #1015, #1276.
-
-### Reset
-
-Recreate the database from its SQL file on demand, so a test suite can restore its fixture between tests. Set aside rather than rejected: it reads as a mock convenience, and deleting the database before a start already does it. Small, but not free.
-
-json-server issues: #872, #115, #1626.
-
 ### Server-sent events
 
 `GET /_events` streaming create/update/delete notifications, so a front end can react with `EventSource`. Moderate cost, no alternative.

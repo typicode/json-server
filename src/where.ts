@@ -253,28 +253,41 @@ function paging(parsed: Parsed, key: "limit" | "offset", n: unknown): number | u
   return undefined;
 }
 
+/** The `WHERE` clause of `filters`, with a leading space, and the values it binds; empty without filters. */
+function whereSql(filters: readonly WhereFilter[]): { sql: string; values: SqlValue[] } {
+  if (filters.length === 0) return { sql: "", values: [] };
+  const values: SqlValue[] = [];
+  const clauses = filters.map((filter) => {
+    const placeholders = filter.values.map(() => "?").join(", ");
+    let clause: string;
+    if (filter.op === "in") clause = `"${filter.column}" IN (${placeholders})`;
+    else if (filter.op === "has") {
+      // NULL when the column is, so that `not` does not match a missing array, like the others.
+      const exists = `EXISTS (SELECT 1 FROM json_each("${filter.column}") WHERE value = ?)`;
+      clause = `CASE WHEN "${filter.column}" IS NULL THEN NULL ELSE ${exists} END`;
+    } else clause = `"${filter.column}" ${SQL_OP[filter.op]} ?`;
+    values.push(...filter.values.map(toSqlValue));
+    return filter.not ? `NOT (${clause})` : clause;
+  });
+  return { sql: ` WHERE ${clauses.join(" AND ")}`, values };
+}
+
+/** Counts the rows the filters keep, whatever the page asked for: the total a list is a part of. */
+export function countSql(
+  resource: string,
+  { filters }: SelectQuery,
+): { sql: string; values: SqlValue[] } {
+  const where = whereSql(filters);
+  return { sql: `SELECT count(*) AS n FROM "${resource}"${where.sql}`, values: where.values };
+}
+
 export function selectSql(
   resource: string,
   { filters, orderBy, limit, offset }: SelectQuery,
 ): { sql: string; values: SqlValue[] } {
-  let sql = `SELECT * FROM "${resource}"`;
-  const values: SqlValue[] = [];
-
-  if (filters.length > 0) {
-    const clauses = filters.map((filter) => {
-      const placeholders = filter.values.map(() => "?").join(", ");
-      let clause: string;
-      if (filter.op === "in") clause = `"${filter.column}" IN (${placeholders})`;
-      else if (filter.op === "has") {
-        // NULL when the column is, so that `not` does not match a missing array, like the others.
-        const exists = `EXISTS (SELECT 1 FROM json_each("${filter.column}") WHERE value = ?)`;
-        clause = `CASE WHEN "${filter.column}" IS NULL THEN NULL ELSE ${exists} END`;
-      } else clause = `"${filter.column}" ${SQL_OP[filter.op]} ?`;
-      values.push(...filter.values.map(toSqlValue));
-      return filter.not ? `NOT (${clause})` : clause;
-    });
-    sql += ` WHERE ${clauses.join(" AND ")}`;
-  }
+  const where = whereSql(filters);
+  let sql = `SELECT * FROM "${resource}"${where.sql}`;
+  const values = where.values;
 
   if (orderBy.length > 0) {
     sql += ` ORDER BY ${orderBy.map((item) => `"${item.column}" ${item.direction}`).join(", ")}`;

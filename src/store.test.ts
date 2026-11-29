@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { status, tempStore } from "./helpers.test.ts";
+import { status, tempDb, tempStore } from "./helpers.test.ts";
+import { SqliteSource } from "./sqlite_source.ts";
 import { Store, StoreError } from "./store.ts";
 
 /** What `query` answers to a statement that writes. */
@@ -411,4 +412,35 @@ test("query() runs the first statement only, and allows CTEs, recursive ones inc
     ),
     [{ x: 1 }, { x: 2 }, { x: 3 }],
   );
+});
+
+test("count() counts what the filters keep, whatever the page, and refuses what list() refuses", () => {
+  const { store } = tempStore(blog);
+  assert.equal(store.count("posts"), 2);
+  assert.equal(store.count("posts", { where: { draft: { eq: true } } }), 1);
+  assert.equal(store.count("posts", new URLSearchParams("limit=1&offset=1")), 2);
+  assert.throws(() => store.count("posts", { where: { nope: { eq: 1 } } }), status(400));
+  assert.throws(() => store.count("nope"), status(404));
+});
+
+test("a store given the rows of its resources is typed by them", () => {
+  type Blog = {
+    posts: { id: number; title: string | null; views: number | null; draft: boolean | null };
+    comments: { id: number; body: string | null; postId: number | null };
+  };
+  const store = new Store<Blog>(new SqliteSource(tempDb(blog)));
+
+  // What compiles here is the test: a row's properties have their types.
+  const title: string | null = store.get("posts", 1).title;
+  const views: (number | null)[] = store.list("posts").map((post) => post.views);
+  const created: Blog["comments"] = store.create("comments", { body: "Typed", postId: 1 });
+  assert.equal(title, "Hello");
+  assert.deepEqual(views, [10, 3]);
+  assert.equal(created.body, "Typed");
+  assert.equal(store.parse("posts", "views", "5"), 5);
+
+  // @ts-expect-error a name that is not a resource does not compile
+  assert.throws(() => store.list("postz"), status(404));
+  // @ts-expect-error nor does a property the resource does not have
+  assert.throws(() => store.parse("posts", "nope", "1"), status(400));
 });

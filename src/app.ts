@@ -9,7 +9,7 @@ import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { listOf } from "./json_types.ts";
 import { faviconSvg, wordmarkSvg } from "./logo.ts";
 import { SqliteSource, type SourceOptions } from "./sqlite_source.ts";
-import { Store, StoreError } from "./store.ts";
+import { Store, StoreError, type Resources } from "./store.ts";
 
 /**
  * Every error response has the same shape, `{ errors: [{ field?, message }] }`, so a client
@@ -61,15 +61,16 @@ export type AppOptions = SourceOptions;
  * under a prefix with `hono.mount(prefix, app.fetch)`. Throws an error whose message says
  * why when the file cannot be created or served.
  */
-export function createApp(
+export function createApp<R extends Resources = Resources>(
   file: string,
-  { log = () => {} }: AppOptions = {},
+  { log = () => {}, reset = false }: AppOptions = {},
 ): {
   app: Hono;
-  /** The operations behind the routes, as methods. */
-  store: Store;
+  /** The operations behind the routes, as methods; `R` types its resources and their rows. */
+  store: Store<R>;
 } {
-  const store = new Store(new SqliteSource(file, { log }));
+  // The routes take a resource's name from the URL: to them the store is untyped.
+  const store = new Store(new SqliteSource(file, { log, reset }));
   const app = new Hono();
 
   // Outermost, so it times the whole request. A thrown error is logged as a 500.
@@ -90,7 +91,7 @@ export function createApp(
       origin: "*",
       allowMethods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"],
       allowHeaders: ["Content-Type"],
-      exposeHeaders: ["Location"],
+      exposeHeaders: ["Location", "X-Total-Count"],
     }),
   );
   app.use(
@@ -138,8 +139,12 @@ export function createApp(
   );
 
   app.get("/:resource", (c) => {
+    const resource = c.req.param("resource");
     const params = new URL(c.req.url).searchParams;
-    return c.json(store.list(c.req.param("resource"), params));
+    const rows = store.list(resource, params);
+    // What a client needs to page: without `limit`, the list is already the whole of it.
+    const total = params.has("limit") ? store.count(resource, params) : rows.length;
+    return c.json(rows, 200, { "X-Total-Count": String(total) });
   });
 
   app.get("/:resource/:id", (c) => c.json(store.get(c.req.param("resource"), pathId(c))));
@@ -163,7 +168,7 @@ export function createApp(
     return c.body(null, 204);
   });
 
-  return { app, store };
+  return { app, store: store as unknown as Store<R> };
 }
 
 /** For a write sent to the wrong one of `/posts` and `/posts/<id>`: the right one. */

@@ -24,7 +24,7 @@ import {
   updateRowSql,
   type SqlValue,
 } from "./sql.ts";
-import { parseProperty, parseQuery, selectSql, type ListParams } from "./where.ts";
+import { countSql, parseProperty, parseQuery, selectSql, type ListParams } from "./where.ts";
 import { validateBody, type WriteMode } from "./validate.ts";
 
 /** The HTTP status a `StoreError` stands for. */
@@ -46,6 +46,13 @@ export class StoreError extends Error {
 }
 
 /**
+ * The rows of each resource, by its name. Given to `createApp`, it types what the store
+ * takes and returns; `json-server types` writes it from a database. Default: any name,
+ * rows of unknown properties.
+ */
+export type Resources = Record<string, JsonObject>;
+
+/**
  * The resources of a SQLite database, with the same validation and semantics as the HTTP
  * routes: one method per route, throwing a `StoreError` with the status the route
  * would answer (400, 404, 409 or 503), and two without a route, for the host app's own:
@@ -57,7 +64,7 @@ export class StoreError extends Error {
  * migration; one whose tables no longer map is the 503. A write is in the file when it
  * returns.
  */
-export class Store {
+export class Store<R extends Resources = Resources> {
   /** The SQLite connection. `db.close()` discards the store. */
   readonly db: DatabaseSync;
   readonly #source: SqliteSource;
@@ -77,7 +84,7 @@ export class Store {
    * Rows of `resource` matching `query`: a `ListParams`, or the search params of a
    * `GET /:resource` as they come.
    */
-  list(resource: string, query: ListParams | URLSearchParams = {}): JsonObject[] {
+  list<K extends keyof R & string>(resource: K, query: ListParams | URLSearchParams = {}): R[K][] {
     this.#sync();
     const schema = this.#resourceSchema(resource);
     const parsed = parseQuery(query, schema);
@@ -87,20 +94,33 @@ export class Store {
     return this.db
       .prepare(sql)
       .all(...values)
-      .map((row) => fromSqlRow(row, schema));
+      .map((row) => fromSqlRow(row, schema) as R[K]);
+  }
+
+  /**
+   * How many rows of `resource` the filters of `query` keep, whatever its `limit` and
+   * `offset`: the total a page of `list` is a part of.
+   */
+  count<K extends keyof R & string>(resource: K, query: ListParams | URLSearchParams = {}): number {
+    this.#sync();
+    const parsed = parseQuery(query, this.#resourceSchema(resource));
+    if (parsed.errors.length > 0) throw new StoreError(400, parsed.errors);
+
+    const { sql, values } = countSql(resource, parsed);
+    return this.db.prepare(sql).get(...values)?.n as number;
   }
 
   /** The row `id` of `resource`. */
-  get(resource: string, id: number): JsonObject {
+  get<K extends keyof R & string>(resource: K, id: number): R[K] {
     const schema = this.#target(resource, id);
-    return this.#row(resource, schema, id);
+    return this.#row(resource, schema, id) as R[K];
   }
 
   /**
    * Inserts `body` (without an `id`) and returns the created row. A property the body
    * leaves out is not in the `INSERT`, so the column takes its `DEFAULT`, or `NULL`.
    */
-  create(resource: string, body: unknown): JsonObject {
+  create<K extends keyof R & string>(resource: K, body: unknown): R[K] {
     this.#sync();
     const schema = this.#resourceSchema(resource);
     const row = this.#validated(body, schema, "create");
@@ -110,19 +130,19 @@ export class Store {
       () => this.db.prepare(insertRowSql(resource, columns)).run(...values),
       () => danglingValues(this.db, resource, row),
     );
-    return this.#row(resource, schema, Number(result.lastInsertRowid));
+    return this.#row(resource, schema, Number(result.lastInsertRowid)) as R[K];
   }
 
   /** Replaces the row `id` with `body`; an `id` in the body must match, a property left out becomes `null`. Returns the new row. */
-  replace(resource: string, id: number, body: unknown): JsonObject {
+  replace<K extends keyof R & string>(resource: K, id: number, body: unknown): R[K] {
     const schema = this.#target(resource, id);
     const row = this.#validated(body, schema, "replace");
     if (Object.hasOwn(row, "id") && row.id !== id) throw idMismatch();
-    return this.#update(resource, schema, id, row);
+    return this.#update(resource, schema, id, row) as R[K];
   }
 
   /** Merges `body` into the row `id`; an `id` in the body must match. Returns the new row. */
-  patch(resource: string, id: number, body: unknown): JsonObject {
+  patch<K extends keyof R & string>(resource: K, id: number, body: unknown): R[K] {
     const schema = this.#target(resource, id);
     const patch = this.#validated(body, schema, "patch");
     if (Object.hasOwn(patch, "id") && patch.id !== id) throw idMismatch();
@@ -131,11 +151,11 @@ export class Store {
     for (const property of schema.keys()) {
       if (Object.hasOwn(patch, property)) row[property] = patch[property];
     }
-    return this.#update(resource, schema, id, row);
+    return this.#update(resource, schema, id, row) as R[K];
   }
 
   /** Deletes the row `id`. */
-  remove(resource: string, id: number): void {
+  remove<K extends keyof R & string>(resource: K, id: number): void {
     this.#target(resource, id);
     const result = this.#write(
       () => this.db.prepare(`DELETE FROM "${resource}" WHERE "id" = ?`).run(id),
@@ -193,7 +213,11 @@ export class Store {
    * parameters of `query`: what a request sent is text, and this follows the schema.
    * Throws a 400 on `property` when the text is not such a value, or is missing.
    */
-  parse(resource: string, property: string, text: string | undefined): string | number | boolean {
+  parse<K extends keyof R & string>(
+    resource: K,
+    property: keyof R[K] & string,
+    text: string | undefined,
+  ): string | number | boolean {
     this.#sync();
     const parsed = parseProperty(property, text, this.#resourceSchema(resource));
     if (typeof parsed === "string") {

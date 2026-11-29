@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -193,7 +193,23 @@ const unusableCases: {
     name: "SQL that fails",
     file: "db.sqlite",
     write: ["db.sql", "CREATE TABL posts (id INTEGER PRIMARY KEY)"],
-    message: (_file, sqlFile) => `${sqlFile}: near "TABL": syntax error`,
+    message: (_file, sqlFile) => `${sqlFile}:1: near "TABL": syntax error`,
+  },
+  {
+    name: "a statement that fails among others, with its line",
+    file: "db.sqlite",
+    write: [
+      "db.sql",
+      `CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT NOT NULL);
+-- two that pass
+INSERT INTO posts (title) VALUES ('a; b');
+INSERT INTO posts (title) VALUES ('c');
+
+/* and one that does not */
+INSERT INTO posts (title) VALUES (NULL);
+INSERT INTO posts (title) VALUES ('d');`,
+    ],
+    message: (_file, sqlFile) => `${sqlFile}:7: NOT NULL constraint failed: posts.title`,
   },
   {
     name: "SQL whose tables do not map",
@@ -376,3 +392,53 @@ test("a CHECK failure from the table is a 400 carrying SQLite's message", () => 
     errors: [{ message: "CHECK constraint failed: views >= 0" }],
   });
 });
+
+test("reset creates the database again from its SQL at every start, or leaves it as it was", () => {
+  const file = path.join(tempDir(), "db.sqlite");
+  const sqlFile = sqlFileOf(file);
+  writeFileSync(sqlFile, blog);
+  const lines: string[] = [];
+  const start = () => new Store(new SqliteSource(file, { reset: true, log: (l) => lines.push(l) }));
+
+  const first = start();
+  first.create("posts", { title: "Written" });
+  first.db.close();
+
+  // The SQL changed: the next start serves it, and what was written is gone.
+  writeFileSync(sqlFile, `${blog} CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT);`);
+  const second = start();
+  assert.deepEqual(second.resources(), ["comments", "posts", "users"]);
+  assert.equal(second.list("posts").length, 1);
+  second.db.close();
+  assert.deepEqual(lines, [`created ${file} from ${sqlFile}`, `recreated ${file} from ${sqlFile}`]);
+
+  // SQL that fails leaves the database there, so does a SQL file that is gone.
+  writeFileSync(sqlFile, "CREATE TABL posts");
+  assert.throws(start, new DatabaseError(`${sqlFile}:1: near "TABL": syntax error`));
+  assert.deepEqual(new Store(new SqliteSource(file)).resources(), ["comments", "posts", "users"]);
+});
+
+test(
+  "a database that cannot be opened or written says so, naming it",
+  { skip: process.getuid?.() === 0 },
+  () => {
+    const dir = tempDir();
+    assert.throws(
+      () => new SqliteSource(dir),
+      new DatabaseError(`${dir}: unable to open database file`),
+    );
+
+    // The SQL is fine: it is the folder that takes no new file.
+    const file = path.join(dir, "db.sqlite");
+    writeFileSync(sqlFileOf(file), blog);
+    chmodSync(dir, 0o500);
+    try {
+      assert.throws(
+        () => new SqliteSource(file),
+        new DatabaseError(`${file}: cannot be created: unable to open database file`),
+      );
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+  },
+);

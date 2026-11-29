@@ -8,6 +8,12 @@ import { readSchema, type PropertyType, type ResourceSchema } from "./schema.ts"
 export type SourceOptions = {
   /** Receives one line per notable event (a database created, an unusable schema). Default: silent. */
   log?: (line: string) => void;
+  /**
+   * Creates the database again from its SQL file at start, in place of the one there: for
+   * development, where the SQL changes, and for a test's fixture. SQL that fails leaves
+   * the database as it was. Default: false, the SQL file only creates a missing database.
+   */
+  reset?: boolean;
 };
 
 /** The SQL file a database is created from: same directory and name, `.sql` extension. */
@@ -19,8 +25,9 @@ export function sqlFileOf(file: string): string {
 /**
  * A SQLite database file, read and written in place. A file that does not exist is
  * created once from the `.sql` file next to it (`sqlFileOf`): its tables and its first
- * rows. Its schema is read from its tables (`readSchema`) again whenever `sync` finds it
- * changed, so a migration run elsewhere is seen by the next operation.
+ * rows; `reset` creates it again at every start. Its schema is read from its tables
+ * (`readSchema`) again whenever `sync` finds it changed, so a migration run elsewhere is
+ * seen by the next operation.
  */
 export class SqliteSource {
   readonly db: DatabaseSync;
@@ -29,8 +36,8 @@ export class SqliteSource {
   #schema: Map<string, ResourceSchema>;
   #schemaVersion: number;
 
-  /** Throws `DatabaseError` when the file cannot be created or its tables cannot be mapped to resources. */
-  constructor(file: string, { log = () => {} }: SourceOptions = {}) {
+  /** Throws `DatabaseError` when the file cannot be created, opened, or its tables mapped to resources. */
+  constructor(file: string, { log = () => {}, reset = false }: SourceOptions = {}) {
     this.#file = file;
     this.#log = log;
 
@@ -51,12 +58,17 @@ export class SqliteSource {
     }
 
     // `DatabaseSync` would create a missing file; a typo must not become an empty database.
-    if (!existsSync(file)) {
-      create(file, sqlFile);
-      log(`created ${file} from ${sqlFile}`);
+    const exists = existsSync(file);
+    if (reset || !exists) {
+      create(file, sqlFile, exists);
+      log(`${exists ? "recreated" : "created"} ${file} from ${sqlFile}`);
     }
 
-    this.db = open(file);
+    try {
+      this.db = open(file);
+    } catch (error) {
+      throw new DatabaseError(`${file}: ${(error as Error).message}`); // a folder, no permission
+    }
     try {
       this.#schemaVersion = schemaVersion(this.db);
       this.#schema = readSchema(this.db, file);
@@ -94,12 +106,13 @@ export class SqliteSource {
 }
 
 /**
- * Creates the database `file` by running `sqlFile`. It is built under another name and
- * renamed once its SQL ran and what it made can be served (`check`): a failure leaves no
- * file, so the next start runs the corrected SQL. Throws `DatabaseError`, naming the SQL
- * file.
+ * Creates the database `file` by running `sqlFile`, in place of the one there when it
+ * `exists`. It is built under another name and renamed once its SQL ran and what it made
+ * can be served (`check`): a failure leaves no file, or the database as it was, so the
+ * next start runs the corrected SQL. Throws `DatabaseError`: on the SQL file, with the
+ * line of the statement that failed, or on the database when it cannot be written.
  */
-function create(file: string, sqlFile: string): void {
+function create(file: string, sqlFile: string, exists: boolean): void {
   let sql: string;
   try {
     sql = readFileSync(sqlFile, "utf8");
@@ -108,7 +121,9 @@ function create(file: string, sqlFile: string): void {
       throw new DatabaseError(`${sqlFile}: ${(error as Error).message}`);
     }
     throw new DatabaseError(
-      `${file}: no such file, and no ${sqlFile} to create it from (CREATE TABLE, INSERT)`,
+      exists
+        ? `${sqlFile}: no such file, ${file} is created again from it (CREATE TABLE, INSERT)`
+        : `${file}: no such file, and no ${sqlFile} to create it from (CREATE TABLE, INSERT)`,
     );
   }
 
@@ -116,16 +131,56 @@ function create(file: string, sqlFile: string): void {
   try {
     const db = open(temp);
     try {
-      db.exec(sql);
+      try {
+        db.exec(sql);
+      } catch (error) {
+        const failed = failingStatement(sql);
+        throw new DatabaseError(
+          failed === undefined
+            ? `${sqlFile}: ${(error as Error).message}`
+            : `${sqlFile}:${failed.line}: ${failed.message}`,
+        );
+      }
       check(db, sqlFile);
     } finally {
       db.close();
     }
+    // What the database replaced left behind would be read as the new one's.
+    for (const suffix of ["-journal", "-wal", "-shm"]) rmSync(`${file}${suffix}`, { force: true });
     renameSync(temp, file);
   } catch (error) {
     rmSync(temp, { force: true });
     if (error instanceof DatabaseError) throw error;
-    throw new DatabaseError(`${sqlFile}: ${(error as Error).message}`);
+    // Not the SQL: the temporary file or the rename, so the folder.
+    throw new DatabaseError(`${file}: cannot be created: ${(error as Error).message}`);
+  }
+}
+
+/**
+ * The statement of `sql` that fails and the line it starts at, found by running them one
+ * by one in a scratch database: SQLite's message says what failed, not where, and a file
+ * of inserts has many alike. `undefined` when none fails this way.
+ */
+function failingStatement(sql: string): { line: number; message: string } | undefined {
+  const db = open(":memory:");
+  try {
+    let offset = 0;
+    for (;;) {
+      // A statement's text, as SQLite splits it, starts with the blanks and comments before it.
+      const rest = sql.slice(offset);
+      const start = offset + /^(?:\s+|--[^\n]*|\/\*[\s\S]*?\*\/)*/.exec(rest)![0].length;
+      if (start === sql.length) return undefined;
+      try {
+        const statement = db.prepare(rest);
+        statement.run();
+        offset += statement.sourceSQL.length;
+      } catch (error) {
+        const line = sql.slice(0, start).split("\n").length;
+        return { line, message: (error as Error).message };
+      }
+    }
+  } finally {
+    db.close();
   }
 }
 

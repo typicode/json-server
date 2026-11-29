@@ -129,7 +129,7 @@ test("POST /:resource creates a row with a generated id", async () => {
 
   assert.equal(response.status, 201);
   assert.equal(response.headers.get("location"), "posts/2");
-  assert.equal(response.headers.get("access-control-expose-headers"), "Location");
+  assert.equal(response.headers.get("access-control-expose-headers"), "Location,X-Total-Count");
   assert.deepEqual(await response.json(), { id: 2, ...body });
   assert.deepEqual(await (await app.request("/posts/2")).json(), { id: 2, ...body });
 });
@@ -366,4 +366,23 @@ test("a request rejected before it reaches the store does not see an unusable da
   assert.equal((await app.request("/posts", jsonRequest("POST", { title: "x" }))).status, 503);
   assert.equal((await app.request("/posts")).status, 503);
   assert.equal(unusable(), 2);
+});
+
+test("GET /:resource says in X-Total-Count how many rows the filters keep, whatever the page", async () => {
+  const { app } = serve(`
+    CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT);
+    INSERT INTO posts (title) VALUES ('Hello'), ('World'), ('Hello');
+  `);
+  const cases: [url: string, rows: number, total: string][] = [
+    ["/posts", 3, "3"],
+    ["/posts?limit=1", 1, "3"],
+    ["/posts?limit=1&offset=2", 1, "3"],
+    ["/posts?where.title.eq=Hello&limit=1", 1, "2"],
+    ["/posts?where.title.eq=Nope&limit=1", 0, "0"],
+  ];
+  for (const [url, rows, total] of cases) {
+    const response = await app.request(url);
+    assert.equal(((await response.json()) as unknown[]).length, rows, url);
+    assert.equal(response.headers.get("x-total-count"), total, url);
+  }
 });
