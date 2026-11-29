@@ -1,8 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { status, tempDb, tempStore } from "./helpers.test.ts";
-import { SqliteSource } from "./sqlite_source.ts";
+import { status, tempStore } from "./helpers.test.ts";
 import { Store, StoreError } from "./store.ts";
 
 /** What `query` answers to a statement that writes. */
@@ -428,7 +427,7 @@ test("a store given the rows of its resources is typed by them", () => {
     posts: { id: number; title: string | null; views: number | null; draft: boolean | null };
     comments: { id: number; body: string | null; postId: number | null };
   };
-  const store = new Store<Blog>(new SqliteSource(tempDb(blog)));
+  const { store } = tempStore<Blog>(blog);
 
   // What compiles here is the test: a row's properties have their types.
   const title: string | null = store.get("posts", 1).title;

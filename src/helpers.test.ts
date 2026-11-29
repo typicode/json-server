@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { after } from "node:test";
 
 import { SqliteSource } from "./sqlite_source.ts";
-import { Store, StoreError, type StoreErrorStatus } from "./store.ts";
+import { Store, StoreError, type Resources, type StoreErrorStatus } from "./store.ts";
 
 const dirs: string[] = [];
 after(() => {
@@ -30,8 +30,8 @@ export function tempDb(sql: string): string {
 }
 
 /** A store on a temporary database made by running `sql` (see `tempDb`). */
-export function tempStore(sql: string): { store: Store } {
-  return { store: new Store(new SqliteSource(tempDb(sql))) };
+export function tempStore<R extends Resources = Resources>(sql: string): { store: Store<R> } {
+  return { store: new Store<R>(new SqliteSource(tempDb(sql))) };
 }
 
 /** For `assert.throws`: the error is a `StoreError` with this status. */

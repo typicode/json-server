@@ -104,14 +104,14 @@ export async function run(argv: string[] = process.argv.slice(2)): Promise<numbe
   const log = values.quiet ? undefined : (line: string) => process.stdout.write(`${line}\n`);
 
   if (positionals[0] === "types") {
-    const [, file, ...rest] = positionals;
-    if (file === undefined || rest.length > 0) {
+    const file = positionals[1];
+    if (file === undefined || positionals.length > 2) {
       return fail("types takes one <file>, as in: json-server types db.sqlite > db.types.ts");
     }
     try {
       // The types are the output: what the source has to say goes to stderr.
       const source = new SqliteSource(file, { log: (line) => process.stderr.write(`${line}\n`) });
-      process.stdout.write(resourceTypes(source.db, source.schema(), file));
+      process.stdout.write(resourceTypes(source, file));
       source.db.close();
     } catch (error) {
       return fail(error instanceof DatabaseError ? error.message : "cannot read the database");

@@ -69,8 +69,9 @@ export function createApp<R extends Resources = Resources>(
   /** The operations behind the routes, as methods; `R` types its resources and their rows. */
   store: Store<R>;
 } {
+  const typed = new Store<R>(new SqliteSource(file, { log, reset }));
   // The routes take a resource's name from the URL: to them the store is untyped.
-  const store = new Store(new SqliteSource(file, { log, reset }));
+  const store: Store = typed;
   const app = new Hono();
 
   // Outermost, so it times the whole request. A thrown error is logged as a 500.
@@ -168,7 +169,7 @@ export function createApp<R extends Resources = Resources>(
     return c.body(null, 204);
   });
 
-  return { app, store: store as unknown as Store<R> };
+  return { app, store: typed };
 }
 
 /** For a write sent to the wrong one of `/posts` and `/posts/<id>`: the right one. */

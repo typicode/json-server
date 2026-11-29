@@ -52,10 +52,14 @@ export class StoreError extends Error {
  */
 export type Resources = Record<string, JsonObject>;
 
+/** The name of a resource of `R`. */
+type Name<R> = keyof R & string;
+
 /**
  * The resources of a SQLite database, with the same validation and semantics as the HTTP
- * routes: one method per route, throwing a `StoreError` with the status the route
- * would answer (400, 404, 409 or 503), and two without a route, for the host app's own:
+ * routes: one method per route, and `count` for the total of a list, throwing a
+ * `StoreError` with the status the route would answer (400, 404, 409 or 503), and two
+ * without a route, for the host app's own:
  * `query` runs their SQL, `parse` reads a text they received as a property's value. Rows
  * come back as JSON objects, never as raw SQLite rows; `query` types the columns it reads
  * from a table the same way, and returns computed ones as SQLite does.
@@ -84,7 +88,7 @@ export class Store<R extends Resources = Resources> {
    * Rows of `resource` matching `query`: a `ListParams`, or the search params of a
    * `GET /:resource` as they come.
    */
-  list<K extends keyof R & string>(resource: K, query: ListParams | URLSearchParams = {}): R[K][] {
+  list<K extends Name<R>>(resource: K, query: ListParams | URLSearchParams = {}): R[K][] {
     this.#sync();
     const schema = this.#resourceSchema(resource);
     const parsed = parseQuery(query, schema);
@@ -101,7 +105,7 @@ export class Store<R extends Resources = Resources> {
    * How many rows of `resource` the filters of `query` keep, whatever its `limit` and
    * `offset`: the total a page of `list` is a part of.
    */
-  count<K extends keyof R & string>(resource: K, query: ListParams | URLSearchParams = {}): number {
+  count(resource: Name<R>, query: ListParams | URLSearchParams = {}): number {
     this.#sync();
     const parsed = parseQuery(query, this.#resourceSchema(resource));
     if (parsed.errors.length > 0) throw new StoreError(400, parsed.errors);
@@ -111,7 +115,7 @@ export class Store<R extends Resources = Resources> {
   }
 
   /** The row `id` of `resource`. */
-  get<K extends keyof R & string>(resource: K, id: number): R[K] {
+  get<K extends Name<R>>(resource: K, id: number): R[K] {
     const schema = this.#target(resource, id);
     return this.#row(resource, schema, id) as R[K];
   }
@@ -120,7 +124,7 @@ export class Store<R extends Resources = Resources> {
    * Inserts `body` (without an `id`) and returns the created row. A property the body
    * leaves out is not in the `INSERT`, so the column takes its `DEFAULT`, or `NULL`.
    */
-  create<K extends keyof R & string>(resource: K, body: unknown): R[K] {
+  create<K extends Name<R>>(resource: K, body: unknown): R[K] {
     this.#sync();
     const schema = this.#resourceSchema(resource);
     const row = this.#validated(body, schema, "create");
@@ -134,7 +138,7 @@ export class Store<R extends Resources = Resources> {
   }
 
   /** Replaces the row `id` with `body`; an `id` in the body must match, a property left out becomes `null`. Returns the new row. */
-  replace<K extends keyof R & string>(resource: K, id: number, body: unknown): R[K] {
+  replace<K extends Name<R>>(resource: K, id: number, body: unknown): R[K] {
     const schema = this.#target(resource, id);
     const row = this.#validated(body, schema, "replace");
     if (Object.hasOwn(row, "id") && row.id !== id) throw idMismatch();
@@ -142,7 +146,7 @@ export class Store<R extends Resources = Resources> {
   }
 
   /** Merges `body` into the row `id`; an `id` in the body must match. Returns the new row. */
-  patch<K extends keyof R & string>(resource: K, id: number, body: unknown): R[K] {
+  patch<K extends Name<R>>(resource: K, id: number, body: unknown): R[K] {
     const schema = this.#target(resource, id);
     const patch = this.#validated(body, schema, "patch");
     if (Object.hasOwn(patch, "id") && patch.id !== id) throw idMismatch();
@@ -155,7 +159,7 @@ export class Store<R extends Resources = Resources> {
   }
 
   /** Deletes the row `id`. */
-  remove<K extends keyof R & string>(resource: K, id: number): void {
+  remove(resource: Name<R>, id: number): void {
     this.#target(resource, id);
     const result = this.#write(
       () => this.db.prepare(`DELETE FROM "${resource}" WHERE "id" = ?`).run(id),
@@ -213,7 +217,7 @@ export class Store<R extends Resources = Resources> {
    * parameters of `query`: what a request sent is text, and this follows the schema.
    * Throws a 400 on `property` when the text is not such a value, or is missing.
    */
-  parse<K extends keyof R & string>(
+  parse<K extends Name<R>>(
     resource: K,
     property: keyof R[K] & string,
     text: string | undefined,

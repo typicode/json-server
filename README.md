@@ -100,9 +100,9 @@ GET /posts?orderBy.title=asc&limit=20&offset=40
 | `has`                        | array                   |
 | `is` (`null`)                | anything                |
 
-A list answers with an `X-Total-Count` header: how many rows the filters keep, whatever the page.
-
 Add `not.` before an operator to negate it. Store dates as ISO strings (`2026-03-15T08:30:00Z`) and the string operators just work.
+
+A list answers with an `X-Total-Count` header: how many rows the filters keep, whatever the page.
 
 For anything query parameters can't express, write the SQL in [a route of your own](#custom-queries).
 
@@ -132,10 +132,14 @@ That's it. The API now refuses a comment without a post (`409`, `{ "field": "pos
 
 `db.sql` is read once, to create a database that does not exist. After that the database is the truth:
 
-- While you prototype, start with `--reset`: the database is created again from `db.sql` at every start. What the API wrote is gone, and SQL that fails leaves the database as it was.
+- While you prototype, start with `--reset`: the database is created again from `db.sql` at every start. What the API wrote is gone.
 - With data to keep, change the database with any SQLite tool (`ALTER TABLE …`). JSON Server sees the new schema at the next request, without a restart.
 
-An error in `db.sql` names the line of the statement that failed (`db.sql:12: NOT NULL constraint failed: posts.title`), and creates nothing.
+SQL that fails names the line of its statement (`db.sql:12: NOT NULL constraint failed: posts.title`), and nothing is created or replaced.
+
+With many rows, put the `INSERT`s between `BEGIN;` and `COMMIT;`: SQLite then writes them in one go instead of one by one, which is far faster.
+
+**Commit `db.sql`**, not the database.
 
 ### What JSON Server checks, and what it leaves to SQLite
 
@@ -144,13 +148,9 @@ JSON Server checks:
 - **A body**: a JSON object, with known properties of the column's type.
 - **A filter**: a known property, an operator its type allows, a value of that type.
 - **`db.sql`, when it creates the database**: no transaction left open, at least one table with an `id INTEGER PRIMARY KEY`, and every `BOOLEAN`, `ARRAY` and `JSON` value being one (`true`, `'["a"]'`, `'{"a":1}'`).
-- **Names**: tables and columns are plain identifiers (`postId`, `post_id`).
+- **Names and types**: tables and columns are plain identifiers (`postId`, `post_id`), and a column has one of the types above: a `BLOB` is refused.
 
-SQLite decides everything else, and JSON Server turns its refusals into `400` and `409`: `NOT NULL`, `UNIQUE`, `CHECK`, foreign keys, triggers, defaults. A table without the key is not a resource, a `BLOB` column is refused, and what another tool writes into the database later is not checked.
-
-With many rows, put the `INSERT`s between `BEGIN;` and `COMMIT;`: SQLite then writes them in one go instead of one by one, which is far faster.
-
-**Commit `db.sql`**, not the database.
+SQLite decides everything else, and JSON Server turns its refusals into `400` and `409`: `NOT NULL`, `UNIQUE`, `CHECK`, foreign keys, triggers, defaults. What another tool writes into the database later is not checked.
 
 ## Options
 
@@ -192,7 +192,7 @@ server.mount("/api", app.fetch);
 
 A route under that prefix declared after `mount`, or added to `app` itself, is never reached: `/:resource` already answers it. Mount at `/` to serve your routes next to its own, `/top-posts` next to `/posts`.
 
-`store` has one method per route: `list`, `get`, `create`, `replace`, `patch`, `remove`. It validates and saves like the API does, and throws a `StoreError` with the same `status` and `errors`. Answer it once, for all your routes:
+`store` has one method per route, `list`, `get`, `create`, `replace`, `patch`, `remove`, and `count` for the total of a list. It validates and saves like the API does, and throws a `StoreError` with the same `status` and `errors`. Answer it once, for all your routes:
 
 ```ts
 import { StoreError } from "json-server";
@@ -203,6 +203,8 @@ server.onError((error, c) => {
   return c.text("Internal Server Error", 500);
 });
 ```
+
+`list` takes the query parameters as an object, and `count` the same ones, for the total: `{ where: { views: { gte: 10 }, title: { not: { like: "Hel*" } } } }` is `?where.views.gte=10&where.title.not.like=Hel*`.
 
 `json-server types` writes the TypeScript types of your resources, and `createApp` takes them: `store` then knows their names and their rows.
 
@@ -220,8 +222,6 @@ store.get("postz", 1); // does not compile: no such resource
 ```
 
 Run it again after a schema change. What an array or an object holds is `unknown`: SQLite does not say.
-
-`list` takes the query parameters as an object, and `count` the same ones, for the total: `{ where: { views: { gte: 10 }, title: { not: { like: "Hel*" } } } }` is `?where.views.gte=10&where.title.not.like=Hel*`.
 
 ### Custom queries
 

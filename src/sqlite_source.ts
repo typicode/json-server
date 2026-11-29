@@ -129,22 +129,7 @@ function create(file: string, sqlFile: string, exists: boolean): void {
 
   const temp = `${file}.${process.pid}.tmp`;
   try {
-    const db = open(temp);
-    try {
-      try {
-        db.exec(sql);
-      } catch (error) {
-        const failed = failingStatement(sql);
-        throw new DatabaseError(
-          failed === undefined
-            ? `${sqlFile}: ${(error as Error).message}`
-            : `${sqlFile}:${failed.line}: ${failed.message}`,
-        );
-      }
-      check(db, sqlFile);
-    } finally {
-      db.close();
-    }
+    build(temp, sql, sqlFile);
     // What the database replaced left behind would be read as the new one's.
     for (const suffix of ["-journal", "-wal", "-shm"]) rmSync(`${file}${suffix}`, { force: true });
     renameSync(temp, file);
@@ -156,32 +141,44 @@ function create(file: string, sqlFile: string, exists: boolean): void {
   }
 }
 
+/** Runs `sql` into a new database at `path` and checks what it made; closed when it returns. */
+function build(path: string, sql: string, sqlFile: string): void {
+  using db = open(path);
+  try {
+    db.exec(sql);
+  } catch (error) {
+    const failed = failingStatement(sql);
+    throw new DatabaseError(
+      failed === undefined
+        ? `${sqlFile}: ${(error as Error).message}`
+        : `${sqlFile}:${failed.line}: ${failed.message}`,
+    );
+  }
+  check(db, sqlFile);
+}
+
+/** The blanks and comments before a statement: SQLite counts them as part of its text. */
+const BLANKS = /^(?:\s+|--[^\n]*|\/\*[\s\S]*?\*\/)*/;
+
 /**
  * The statement of `sql` that fails and the line it starts at, found by running them one
  * by one in a scratch database: SQLite's message says what failed, not where, and a file
  * of inserts has many alike. `undefined` when none fails this way.
  */
 function failingStatement(sql: string): { line: number; message: string } | undefined {
-  const db = open(":memory:");
-  try {
-    let offset = 0;
-    for (;;) {
-      // A statement's text, as SQLite splits it, starts with the blanks and comments before it.
-      const rest = sql.slice(offset);
-      const start = offset + /^(?:\s+|--[^\n]*|\/\*[\s\S]*?\*\/)*/.exec(rest)![0].length;
-      if (start === sql.length) return undefined;
-      try {
-        const statement = db.prepare(rest);
-        statement.run();
-        offset += statement.sourceSQL.length;
-      } catch (error) {
-        const line = sql.slice(0, start).split("\n").length;
-        return { line, message: (error as Error).message };
-      }
+  using db = open(":memory:");
+  let rest = sql.replace(BLANKS, "");
+  while (rest !== "") {
+    try {
+      const statement = db.prepare(rest);
+      statement.run();
+      rest = rest.slice(statement.sourceSQL.length).replace(BLANKS, "");
+    } catch (error) {
+      const line = sql.slice(0, sql.length - rest.length).split("\n").length;
+      return { line, message: (error as Error).message };
     }
-  } finally {
-    db.close();
   }
+  return undefined;
 }
 
 /** What a value of a typed column must be, as a SQL condition on `value`, and how to say it is not. */
