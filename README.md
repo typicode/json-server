@@ -133,6 +133,8 @@ That's it. The API now refuses a comment without a post (`409`, `{ "field": "pos
 - While you prototype, edit `db.sql`, delete `db.sqlite` and start again.
 - With data to keep, change the database with any SQLite tool (`ALTER TABLE …`). JSON Server sees the new schema at the next request, without a restart.
 
+JSON Server refuses a `db.sql` that SQLite would accept but that it could not serve as written, and creates nothing: a transaction left open, no table with an `id INTEGER PRIMARY KEY`, or a value that is not what its column says (`true` for a `BOOLEAN`, `'["a"]'` for an `ARRAY`, `'{"a":1}'` for a `JSON`). Fix `db.sql` and start again.
+
 With many rows, put the `INSERT`s between `BEGIN;` and `COMMIT;`: SQLite then writes them in one go instead of one by one, which is far faster.
 
 **Commit `db.sql`**, not the database.

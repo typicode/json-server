@@ -219,6 +219,18 @@ export class Store {
   #resourceSchema(resource: string): ResourceSchema {
     const schema = this.#source.schema().get(resource);
     if (schema === undefined) {
+      // A table written without the key that makes it a resource: say so, not "unknown".
+      const table = this.db
+        .prepare(
+          `SELECT 1 FROM pragma_table_list
+           WHERE schema = 'main' AND type = 'table' AND name NOT LIKE 'sqlite_%' AND name = ?`,
+        )
+        .get(resource);
+      if (table !== undefined) {
+        throw notFound(
+          `"${resource}" is a table but not a resource, it needs an "id INTEGER PRIMARY KEY" column`,
+        );
+      }
       const names = this.#names();
       const message = `unknown resource "${resource}"`;
       throw notFound(names.length > 0 ? `${message}, use ${listOf(names)}` : message);

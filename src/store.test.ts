@@ -15,6 +15,7 @@ const blog = `
   CREATE TABLE comments (id INTEGER PRIMARY KEY, body TEXT, postId INTEGER REFERENCES posts(id));
   INSERT INTO posts VALUES (1, 'Hello', 10, false), (2, 'World', 3, true);
   INSERT INTO comments VALUES (1, 'Nice', 1);
+  CREATE TABLE tags (id INT PRIMARY KEY, name TEXT);
 `;
 /** The posts of `blog`, as the store returns them. */
 const posts = [
@@ -111,6 +112,11 @@ const notFoundCases: { name: string; call: (store: Store) => unknown; message: s
     name: "an unknown resource",
     call: (store) => store.list("postz"),
     message: 'unknown resource "postz", use comments or posts',
+  },
+  {
+    name: "a table that is not a resource",
+    call: (store) => store.list("tags"),
+    message: '"tags" is a table but not a resource, it needs an "id INTEGER PRIMARY KEY" column',
   },
 ];
 

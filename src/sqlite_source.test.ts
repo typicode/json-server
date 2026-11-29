@@ -203,6 +203,51 @@ const unusableCases: {
       `${sqlFile}: posts.data: unsupported column type "BLOB", use TEXT, REAL, INTEGER, BOOLEAN, JSON or ARRAY`,
   },
   {
+    name: "SQL that leaves a transaction open, whose rows would be lost",
+    file: "db.sqlite",
+    write: [
+      "db.sql",
+      `CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT);
+       BEGIN;
+       INSERT INTO posts (title) VALUES ('one');`,
+    ],
+    message: (_file, sqlFile) => `${sqlFile}: a transaction is still open at the end, add COMMIT;`,
+  },
+  {
+    name: "SQL that creates no resource",
+    file: "db.sqlite",
+    write: ["db.sql", "CREATE TABLE posts (id INT PRIMARY KEY, title TEXT)"],
+    message: (_file, sqlFile) =>
+      `${sqlFile}: creates no resource, a resource is a table with an "id INTEGER PRIMARY KEY" ` +
+      `column (not INT, and not a key under another name)`,
+  },
+  {
+    name: "an empty SQL file",
+    file: "db.sqlite",
+    write: ["db.sql", "-- nothing yet\n"],
+    message: (_file, sqlFile) =>
+      `${sqlFile}: creates no resource, a resource is a table with an "id INTEGER PRIMARY KEY" ` +
+      `column (not INT, and not a key under another name)`,
+  },
+  {
+    name: "values that are not what their columns say, every column at once",
+    file: "db.sqlite",
+    write: [
+      "db.sql",
+      `CREATE TABLE posts (id INTEGER PRIMARY KEY, draft BOOLEAN, tags ARRAY, meta JSON);
+       INSERT INTO posts (draft, tags, meta) VALUES
+         (true, '["a"]', '{"a":1}'),
+         (NULL, NULL, NULL),
+         ('true', '[intro]', '["not an object"]');`,
+    ],
+    message: (_file, sqlFile) =>
+      [
+        `${sqlFile}: posts.draft: the row with id 3 is not a boolean, write true or false`,
+        `${sqlFile}: posts.tags: the row with id 3 is not a JSON array, write it like '["a","b"]'`,
+        `${sqlFile}: posts.meta: the row with id 3 is not a JSON object, write it like '{"a":1}'`,
+      ].join("\n"),
+  },
+  {
     name: "a JSON file, which v0 and v1 took",
     file: "db.json",
     write: ["db.json", `{ "posts": [] }`],
