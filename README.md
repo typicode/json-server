@@ -59,6 +59,10 @@ You can read more about JSON5 format [here](https://github.com/json5/json5).
 
 </details>
 
+Each resource must be an array of objects or a single object. Primitive values such as
+`"lastModified": 1700000000` are not valid resources; keep metadata in an object such as
+`"metadata": { "lastModified": 1700000000 }`.
+
 Start JSON Server
 
 ```bash
