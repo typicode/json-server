@@ -1,0 +1,33 @@
+name: Publish
+
+# Push a tag matching package.json's version (git tag v2.0.0-rc.1 && git push origin v2.0.0-rc.1).
+# npm trusted publishing: no token, provenance attached. Configure this workflow as the
+# package's trusted publisher on npmjs.com first. The release is staged, not published: it
+# is public once approved with 2FA (npm stage list, npm stage approve <stage-id>).
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          registry-url: https://registry.npmjs.org
+      - run: npm ci
+      - run: node --run typecheck
+      - run: node --run lint
+      - run: node --run test
+      - run: test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
+      - run: node --run build
+      # A prerelease (2.0.0-rc.1) goes to the "next" tag: npm refuses one without a tag and
+      # "latest" stays where it is.
+      - run: |
+          npm stage publish --tag "$(node -p 'require("./package.json").version.includes("-") ? "next" : "latest"')"

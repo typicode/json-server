@@ -1,0 +1,387 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+import { status, tempStore } from "./helpers.test.ts";
+import { Store, StoreError } from "./store.ts";
+
+const blog = `
+  CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT, views INTEGER, draft BOOLEAN);
+  CREATE TABLE comments (id INTEGER PRIMARY KEY, body TEXT, postId INTEGER REFERENCES posts(id));
+  INSERT INTO posts VALUES (1, 'Hello', 10, false), (2, 'World', 3, true);
+  INSERT INTO comments VALUES (1, 'Nice', 1);
+  CREATE TABLE tags (id INT PRIMARY KEY, name TEXT);
+`;
+/** The posts of `blog`, as the store returns them. */
+const posts = [
+  { id: 1, title: "Hello", views: 10, draft: false },
+  { id: 2, title: "World", views: 3, draft: true },
+];
+
+test("resources() lists resource names sorted", () => {
+  const { store } = tempStore(blog);
+  assert.deepEqual(store.resources(), ["comments", "posts"]);
+});
+
+test("list() returns JSON rows, with a ListParams or URLSearchParams", () => {
+  const { store } = tempStore(blog);
+  assert.deepEqual(store.list("posts"), posts);
+  assert.deepEqual(store.list("posts", { where: { draft: { eq: true } } }), [posts[1]]);
+  assert.deepEqual(store.list("posts", new URLSearchParams("orderBy.views=asc&limit=1")), [
+    posts[1],
+  ]);
+});
+
+test("list() rejects a bad parameter and an unknown resource", () => {
+  const { store } = tempStore(blog);
+  assert.throws(
+    () => store.list("posts", { where: { nope: { eq: 1 } } }),
+    (error: unknown) =>
+      error instanceof StoreError &&
+      error.status === 400 &&
+      error.errors.length === 1 &&
+      error.errors[0]?.field === "where.nope.eq",
+  );
+  assert.throws(() => store.list("nope"), status(404));
+});
+
+const filterCases: { name: string; params: string; ids: number[] }[] = [
+  {
+    name: "eq on two properties",
+    params: "where.title.eq=Hello&where.draft.eq=false",
+    ids: [1, 3],
+  },
+  { name: "eq on id", params: "where.id.eq=2", ids: [2] },
+  { name: "comparisons", params: "where.views.gt=10&where.views.lte=30", ids: [2, 3] },
+  { name: "not, which a null does not satisfy", params: "where.title.not.eq=Hello", ids: [2] },
+  { name: "is null", params: "where.title.is=null", ids: [4] },
+  { name: "not is null", params: "where.title.not.is=null", ids: [1, 2, 3] },
+  { name: "like with * wildcard", params: "where.title.like=H*", ids: [1, 3] },
+  { name: "in", params: "where.views.in=10,40", ids: [1, 4] },
+  { name: "has a string", params: "where.tags.has=news", ids: [4] },
+  { name: "has a number", params: "where.tags.has=1", ids: [4] },
+  { name: "not has, which a null does not satisfy", params: "where.tags.not.has=news", ids: [] },
+  { name: "orderBy desc", params: "orderBy.views=desc", ids: [4, 3, 2, 1] },
+  { name: "orderBy two keys", params: "orderBy.title=asc&orderBy.views=desc", ids: [4, 3, 1, 2] },
+  { name: "limit and offset", params: "orderBy.id=asc&limit=2&offset=1", ids: [2, 3] },
+];
+
+for (const { name, params, ids } of filterCases) {
+  test(`list() runs ${name} against SQLite`, () => {
+    const { store } = tempStore(`
+      CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT, views INTEGER, draft BOOLEAN, tags ARRAY);
+      INSERT INTO posts VALUES
+        (1, 'Hello', 10, false, NULL),
+        (2, 'World', 20, true, NULL),
+        (3, 'Hello', 30, false, NULL),
+        (4, NULL, 40, true, '["news",1]');
+    `);
+    assert.deepEqual(
+      store.list("posts", new URLSearchParams(params)).map((row) => row.id),
+      ids,
+    );
+  });
+}
+
+test("get() returns one row or throws a 404", () => {
+  const { store } = tempStore(blog);
+  assert.deepEqual(store.get("posts", 2), posts[1]);
+  assert.throws(() => store.get("posts", 3), status(404));
+  assert.throws(() => store.get("posts", 0), status(404));
+  assert.throws(() => store.get("posts", 1.5), status(404));
+  assert.throws(() => store.get("nope", 1), status(404));
+});
+
+const notFoundCases: { name: string; call: (store: Store) => unknown; message: string }[] = [
+  {
+    name: "a missing row",
+    call: (store) => store.get("posts", 3),
+    message: 'no row with id 3 in "posts"',
+  },
+  {
+    name: "an id that cannot be a row id",
+    call: (store) => store.get("posts", Number.NaN),
+    message: "id must be a positive integer",
+  },
+  {
+    name: "an unknown resource",
+    call: (store) => store.list("postz"),
+    message: 'unknown resource "postz", use comments or posts',
+  },
+  {
+    name: "a table that is not a resource",
+    call: (store) => store.list("tags"),
+    message: '"tags" is a table but not a resource, it needs an "id INTEGER PRIMARY KEY" column',
+  },
+];
+
+for (const { name, call, message } of notFoundCases) {
+  test(`a 404 says what is missing: ${name}`, () => {
+    const { store } = tempStore(blog);
+    assert.throws(() => call(store), { status: 404, errors: [{ message }] });
+  });
+}
+
+test("a 404 names no resource when a migration left none", () => {
+  const { store } = tempStore("CREATE TABLE posts (id INTEGER PRIMARY KEY)");
+  store.db.exec("DROP TABLE posts");
+  assert.throws(() => store.list("posts"), {
+    status: 404,
+    errors: [{ message: 'unknown resource "posts"' }],
+  });
+});
+
+test("create() inserts and returns the row with its id", () => {
+  const { store } = tempStore(blog);
+  const created = store.create("posts", { title: "New", views: 0, draft: true });
+  assert.deepEqual(created, { id: 3, title: "New", views: 0, draft: true });
+  assert.deepEqual(store.get("posts", 3), created);
+});
+
+test("create() validates the body", () => {
+  const { store } = tempStore(blog);
+  assert.throws(
+    () => store.create("posts", { title: 1, views: 0, draft: true }),
+    (error: unknown) =>
+      error instanceof StoreError &&
+      error.status === 400 &&
+      error.errors.some((e) => e.field === "title" && e.message === "must be a string"),
+  );
+  assert.throws(() => store.create("posts", "not an object"), status(400));
+});
+
+test("replace() swaps the row; an id in the body is optional but must match", () => {
+  const { store } = tempStore(blog);
+  const replaced = store.replace("posts", 1, { id: 1, title: "Hi", views: 11, draft: false });
+  assert.deepEqual(replaced, { id: 1, title: "Hi", views: 11, draft: false });
+  assert.deepEqual(store.replace("posts", 1, { title: "No id", views: 1, draft: true }), {
+    id: 1,
+    title: "No id",
+    views: 1,
+    draft: true,
+  });
+  assert.throws(() => store.replace("posts", 1, { id: 2, title: "Hi", views: 11, draft: false }), {
+    status: 409,
+    errors: [{ field: "id", message: "does not match the id in the path" }],
+  });
+  assert.throws(
+    () => store.replace("posts", 9, { id: 9, title: "Hi", views: 11, draft: false }),
+    status(404),
+  );
+});
+
+test("patch() merges into the row and keeps the rest", () => {
+  const { store } = tempStore(blog);
+  assert.deepEqual(store.patch("posts", 2, { views: 4 }), {
+    id: 2,
+    title: "World",
+    views: 4,
+    draft: true,
+  });
+  assert.deepEqual(store.patch("posts", 2, { id: 2, draft: false }).draft, false);
+  assert.throws(() => store.patch("posts", 2, { id: 1 }), status(409));
+  assert.throws(() => store.patch("posts", 9, { views: 1 }), status(404));
+  assert.throws(() => store.patch("posts", 2, { views: "many" }), status(400));
+});
+
+test("remove() deletes the row or throws a 404", () => {
+  const { store } = tempStore(blog);
+  store.remove("posts", 2);
+  assert.throws(() => store.get("posts", 2), status(404));
+  assert.throws(() => store.remove("posts", 2), status(404));
+});
+
+test("writes turn a foreign key failure into a 409", () => {
+  const { store } = tempStore(blog);
+  assert.throws(() => store.create("comments", { body: "Dangling", postId: 99 }), status(409));
+  assert.throws(() => store.remove("posts", 1), status(409)); // a comment points at it
+  store.remove("comments", 1);
+  store.remove("posts", 1);
+});
+
+const linked = `CREATE TABLE posts (id INTEGER PRIMARY KEY, slug TEXT UNIQUE, a INTEGER, b INTEGER, UNIQUE (a, b));
+CREATE TABLE comments (
+  id INTEGER PRIMARY KEY,
+  postId INTEGER REFERENCES posts ON DELETE RESTRICT,
+  postSlug TEXT REFERENCES posts(slug),
+  a INTEGER,
+  b INTEGER,
+  FOREIGN KEY (a, b) REFERENCES posts(a, b)
+);
+CREATE TRIGGER no_fives BEFORE INSERT ON posts WHEN NEW.a = 5 BEGIN SELECT RAISE(ABORT, 'a must not be 5'); END;
+INSERT INTO posts VALUES (1, 'hello', 1, 2), (2, 'two', 3, 4);
+INSERT INTO comments VALUES (1, 1, 'hello', 1, 2);`;
+
+const constraintCases: {
+  name: string;
+  call: (store: Store) => unknown;
+  status: number;
+  errors: { field?: string; message: string }[];
+}[] = [
+  {
+    name: "a value that points to no row names the column",
+    call: (store) => store.create("comments", { postId: 99 }),
+    status: 409,
+    errors: [{ field: "postId", message: 'no row with id 99 in "posts"' }],
+  },
+  {
+    name: "a key to another column names that column",
+    call: (store) => store.patch("comments", 1, { postSlug: "nope" }),
+    status: 409,
+    errors: [{ field: "postSlug", message: 'no row with slug "nope" in "posts"' }],
+  },
+  {
+    name: "every dangling value at once",
+    call: (store) => store.replace("comments", 1, { postId: 99, postSlug: "nope" }),
+    status: 409,
+    errors: [
+      { field: "postId", message: 'no row with id 99 in "posts"' },
+      { field: "postSlug", message: 'no row with slug "nope" in "posts"' },
+    ],
+  },
+  {
+    name: "a delete names what still references the row",
+    call: (store) => store.remove("posts", 1),
+    status: 409,
+    errors: [
+      {
+        message:
+          'the row is still referenced by "postId" in "comments", delete or update those rows first',
+      },
+      {
+        message:
+          'the row is still referenced by "postSlug" in "comments", delete or update those rows first',
+      },
+    ],
+  },
+  {
+    name: "a composite key keeps SQLite's message",
+    call: (store) => store.create("comments", { a: 9, b: 9 }),
+    status: 409,
+    errors: [{ message: "foreign key constraint failed" }],
+  },
+  {
+    name: "a trigger's RAISE is invalid input, with its message",
+    call: (store) => store.create("posts", { a: 5 }),
+    status: 400,
+    errors: [{ message: "a must not be 5" }],
+  },
+];
+
+for (const { name, call, status, errors } of constraintCases) {
+  test(`constraint failure: ${name}`, () => {
+    const { store } = tempStore(linked);
+    assert.throws(() => call(store), { status, errors });
+  });
+}
+
+test("query() runs the host's SQL and returns columns and rows, a write included", () => {
+  const { store } = tempStore(blog);
+  const result = store.query('SELECT "id", "title" FROM "posts" ORDER BY "id"');
+  assert.deepEqual(result, {
+    columns: ["id", "title"],
+    rows: [
+      { id: 1, title: "Hello" },
+      { id: 2, title: "World" },
+    ],
+  });
+  // It is the host's SQL, as through `db`: nothing of the store checks it.
+  assert.deepEqual(store.query('DELETE FROM "posts" WHERE "id" = 2'), { columns: [], rows: [] });
+  assert.equal(store.list("posts").length, 1);
+});
+
+test("query() binds its parameters, named in an object or in order in an array", () => {
+  const { store } = tempStore(blog);
+  const titles = (sql: string, params: Parameters<Store["query"]>[1]) =>
+    store.query(sql, params).rows.map((row) => row.title);
+
+  const sql = `SELECT "title" FROM "posts" WHERE "views" >= :min AND "draft" = :draft`;
+  assert.deepEqual(titles(sql, { min: 5, draft: false }), ["Hello"]);
+  assert.deepEqual(
+    titles(`SELECT "title" FROM "posts" WHERE "views" < ? AND "draft" = ?`, [5, true]),
+    ["World"],
+  );
+  // A value is data: what would end the statement in the SQL text is compared as a title.
+  assert.deepEqual(
+    titles(`SELECT "title" FROM "posts" WHERE "title" = :title`, { title: `x" OR 1 = 1 --` }),
+    [],
+  );
+});
+
+// One that fails when the statement is prepared, one when it runs.
+const sqlMistakes = [
+  { name: "a syntax error", sql: "SELECT FROM", error: /syntax error/ },
+  {
+    name: "an unknown parameter",
+    sql: `SELECT "id" FROM "posts" WHERE "views" >= :min`,
+    params: { min: 5, nope: 1 },
+    error: /Unknown named parameter 'nope'/,
+  },
+];
+for (const { name, sql, params, error } of sqlMistakes) {
+  test(`query() throws SQLite's error, not a StoreError, for ${name}`, () => {
+    const { store } = tempStore(blog);
+    assert.throws(
+      () => store.query(sql, params),
+      (thrown: unknown) =>
+        thrown instanceof Error && !(thrown instanceof StoreError) && error.test(thrown.message),
+    );
+  });
+}
+
+test("query() returns a table's columns as list() does, computed ones as SQLite does", () => {
+  const { store } = tempStore(`
+    CREATE TABLE posts (id INTEGER PRIMARY KEY, draft BOOLEAN, tags ARRAY, meta JSON);
+    INSERT INTO posts VALUES (1, true, '["a"]', '{"x":1}');
+  `);
+  const { rows } = store.query(
+    `SELECT p.draft AS isDraft, tags, meta, json_array_length(tags) AS n, draft = 1 AS raw FROM posts p`,
+  );
+  assert.deepEqual(rows, [{ isDraft: true, tags: ["a"], meta: { x: 1 }, n: 1, raw: 1 }]);
+});
+
+test("query() runs the first statement only, CTEs and recursive ones included", () => {
+  const { store } = tempStore(blog);
+  const rows = (sql: string) => store.query(sql).rows;
+
+  assert.deepEqual(rows(`SELECT 1 AS "one"; DELETE FROM "posts"`), [{ one: 1 }]);
+  assert.equal(store.list("posts").length, 2);
+  assert.deepEqual(
+    rows(`WITH latest AS (SELECT max("id") AS "id" FROM "posts")
+          SELECT "title" FROM "posts" WHERE "id" = (SELECT "id" FROM latest)`),
+    [{ title: "World" }],
+  );
+  assert.deepEqual(
+    rows(
+      `WITH RECURSIVE n("x") AS (SELECT 1 UNION ALL SELECT "x" + 1 FROM n WHERE "x" < 3) SELECT "x" FROM n`,
+    ),
+    [{ x: 1 }, { x: 2 }, { x: 3 }],
+  );
+});
+
+test("count() counts what the filters keep, whatever the page, and refuses what list() refuses", () => {
+  const { store } = tempStore(blog);
+  assert.equal(store.count("posts"), 2);
+  assert.equal(store.count("posts", { where: { draft: { eq: true } } }), 1);
+  assert.equal(store.count("posts", new URLSearchParams("limit=1&offset=1")), 2);
+  assert.throws(() => store.count("posts", { where: { nope: { eq: 1 } } }), status(400));
+  assert.throws(() => store.count("nope"), status(404));
+});
+
+test("a store given the rows of its resources is typed by them", () => {
+  type Blog = {
+    posts: { id: number; title: string | null; views: number | null; draft: boolean | null };
+    comments: { id: number; body: string | null; postId: number | null };
+  };
+  const { store } = tempStore<Blog>(blog);
+
+  // What compiles here is the test: a row's properties have their types.
+  const title: string | null = store.get("posts", 1).title;
+  const views: (number | null)[] = store.list("posts").map((post) => post.views);
+  const created: Blog["comments"] = store.create("comments", { body: "Typed", postId: 1 });
+  assert.equal(title, "Hello");
+  assert.deepEqual(views, [10, 3]);
+  assert.equal(created.body, "Typed");
+
+  // @ts-expect-error a name that is not a resource does not compile
+  assert.throws(() => store.list("postz"), status(404));
+});
