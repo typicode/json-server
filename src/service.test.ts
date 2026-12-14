@@ -70,6 +70,20 @@ await test('findById', () => {
   }
 })
 
+await test('embed matches numeric foreign keys to normalized ids', () => {
+  const comment = { ...comment1, postId: 1 }
+  db.data[COMMENTS] = [comment, { id: '2', postId: 2 }]
+
+  assert.deepEqual(service.findById(POSTS, '1', { _embed: COMMENTS }), {
+    ...post1,
+    comments: [comment],
+  })
+  assert.deepEqual(service.findById(COMMENTS, '1', { _embed: 'post' }), {
+    ...comment,
+    post: post1,
+  })
+})
+
 await test('find', async (t) => {
   const whereFromPayload = JSON.parse('{"author":{"name":{"eq":"bar"}}}') as JsonObject
 
