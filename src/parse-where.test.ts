@@ -113,6 +113,18 @@ await test('parseWhere', async (t) => {
         title: { endsWith: 'rld' },
       },
     ],
+    [
+      'sku=00123',
+      {
+        sku: { eq: '00123' },
+      },
+    ],
+    [
+      'sku:in=00123,1',
+      {
+        sku: { in: ['00123', 1] },
+      },
+    ],
   ]
 
   for (const [query, expected] of cases) {
