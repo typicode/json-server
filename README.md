@@ -6,6 +6,9 @@
 > Viewing beta v1 documentation – usable but expect breaking changes. For stable version, see [here](https://github.com/typicode/json-server/tree/v0.17.4)
 
 > [!NOTE]
+> v2 is coming: a REST API from one SQL file, rebuilt on SQLite and Hono. Try the release candidate with `npx json-server@next` and read the [v2 docs](https://github.com/typicode/json-server/tree/v2).
+
+> [!NOTE]
 > Using React ⚛️ and tired of CSS-in-JS? See [MistCSS](https://github.com/typicode/mistcss) 👀
 
 ## Install
