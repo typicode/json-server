@@ -50,7 +50,7 @@ function coerceValue(value: string): string | number | boolean | null {
   if (value.trim() === '') return value
 
   const num = Number(value)
-  if (Number.isFinite(num)) return num
+  if (Number.isFinite(num) && String(num) === value) return num
 
   return value
 }

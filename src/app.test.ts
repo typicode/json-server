@@ -147,6 +147,16 @@ await test('createApp', async (t) => {
     assert.deepEqual(data, [{ id: '1', title: 'foo' }])
   })
 
+  await t.test('GET /posts?id=1 and /comments?postId=1 match string IDs', async () => {
+    const postsResponse = await fetch(`http://localhost:${port}/posts?id=1`)
+    assert.equal(postsResponse.status, 200)
+    assert.deepEqual(await postsResponse.json(), [{ id: '1', title: 'foo' }])
+
+    const commentsResponse = await fetch(`http://localhost:${port}/comments?postId=1`)
+    assert.equal(commentsResponse.status, 200)
+    assert.deepEqual(await commentsResponse.json(), [{ id: '1', postId: '1' }])
+  })
+
   await t.test('POST /posts with array body returns 400', async () => {
     const response = await fetch(`http://localhost:${port}/posts`, {
       method: 'POST',
