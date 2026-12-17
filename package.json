@@ -1,6 +1,6 @@
 {
   "name": "json-server",
-  "version": "2.0.0-rc.1",
+  "version": "2.0.0-rc.2",
   "description": "Turn a SQLite database into a REST API.",
   "keywords": [
     "json",
