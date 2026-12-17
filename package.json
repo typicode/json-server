@@ -41,12 +41,12 @@
   },
   "dependencies": {
     "@hono/node-server": "^2.1.11",
-    "hono": "^4.13.19"
+    "hono": "^5.0.1"
   },
   "devDependencies": {
     "@types/node": "^26.6.5",
-    "oxfmt": "^0.62.0",
-    "oxlint": "^1.77.0",
+    "oxfmt": "^0.82.0",
+    "oxlint": "^1.97.0",
     "typescript": "^7.0.2"
   },
   "engines": {

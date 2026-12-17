@@ -210,6 +210,7 @@ Need a join, a search, a login? Write your own routes next to the API:
 import { Hono } from "hono";
 import { basicAuth } from "hono/basic-auth";
 import { HTTPException } from "hono/http-exception";
+import { mount } from "hono/mount";
 import { createApp, StoreError } from "json-server";
 
 // JSON Server app and store
@@ -247,7 +248,7 @@ server.onError((error, c) => {
 
 // Mount JSON Server last: it answers every path under /api, so anything added after it is never reached.
 server.use("/api/*", basicAuth({ username: "admin", password: process.env.ADMIN_PASSWORD! }));
-server.mount("/api", app.fetch);
+server.all("/api/*", mount(app.fetch));
 ```
 
 - **`createApp`** takes what the command takes: a `seed.sql` (a new database for each of your tests) or a database.

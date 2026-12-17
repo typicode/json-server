@@ -58,7 +58,8 @@ export type AppOptions = SourceOptions;
 /**
  * Serves the resources of `file` as a REST API: a SQLite database, read and written in
  * place, or a `.sql` file, run into a database in memory at every start (see
- * `SqliteSource`). Mount the app under a prefix with `hono.mount(prefix, app.fetch)`.
+ * `SqliteSource`). Mount the app under a prefix with `mount` of `hono/mount`:
+ * `hono.all("/api/*", mount(app.fetch))`.
  * Throws an error whose message says why when the file cannot be served.
  */
 export function createApp<R extends Resources = Resources>(
