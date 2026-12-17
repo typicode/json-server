@@ -20,15 +20,19 @@ function ensureArray(arg: string | string[] = []): string[] {
   return Array.isArray(arg) ? arg : [arg]
 }
 
+function normalizeForeignKey(value: unknown) {
+  return typeof value === 'number' ? value.toString() : value
+}
+
 function embed(db: Low<Data>, name: string, item: Item, related: string): Item {
   if (inflection.singularize(related) === related) {
     const relatedData = db.data[inflection.pluralize(related)] as Item[]
     if (!relatedData) {
       return item
     }
-    const foreignKey = `${related}Id`
+    const relatedId = normalizeForeignKey(item[`${related}Id`])
     const relatedItem = relatedData.find((relatedItem: Item) => {
-      return relatedItem['id'] === item[foreignKey]
+      return relatedItem['id'] === relatedId
     })
     return { ...item, [related]: relatedItem }
   }
@@ -40,7 +44,7 @@ function embed(db: Low<Data>, name: string, item: Item, related: string): Item {
 
   const foreignKey = `${inflection.singularize(name)}Id`
   const relatedItems = relatedData.filter(
-    (relatedItem: Item) => relatedItem[foreignKey] === item['id'],
+    (relatedItem: Item) => normalizeForeignKey(relatedItem[foreignKey]) === item['id'],
   )
 
   return { ...item, [related]: relatedItems }
