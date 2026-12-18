@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { createServer, type AddressInfo, type Server } from "node:net";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 import { run } from "./cli.ts";
 import { tempDb, tempDir, tempSql } from "./helpers.test.ts";
@@ -69,6 +70,7 @@ const refusedCases = [
   { name: "no file", args: [] },
   { name: "two files", args: ["db.sqlite", "other.sqlite"] },
   { name: "--watch", args: ["db.sqlite", "--watch"] },
+  { name: "--from without create", args: ["db.sqlite", "--from", "seed.sql"] },
 ];
 for (const { name, args } of refusedCases) {
   test(`${name} returns exit code 1 before reading any file`, async () => {
@@ -149,4 +151,37 @@ test("types prints the TypeScript types of the resources and exits", async () =>
   // No file, or more than one.
   assert.equal(await run(["types"]), 1);
   assert.equal(await run(["types", file, file]), 1);
+});
+
+test("create makes a database from a SQL file and replaces nothing", async () => {
+  const sql = tempSql(seed);
+  const dir = tempDir();
+  const file = path.join(dir, "db.sqlite");
+
+  assert.equal(await run(["create", file, "--from", sql, "--quiet"]), 0);
+  {
+    using db = new DatabaseSync(file);
+    assert.equal(db.prepare("SELECT title FROM posts WHERE id = 1").get()?.title, "Hello");
+  }
+
+  const other = path.join(dir, "other.sqlite");
+  const named = path.join(dir, "other.sql");
+  const empty = path.join(dir, "empty.sqlite");
+  writeFileSync(empty, "");
+  const refused: [string, string[]][] = [
+    ["no database", ["--from", sql]],
+    ["no --from", [other]],
+    ["two databases", [other, other, "--from", sql]],
+    ["--from a database", [other, "--from", file]],
+    ["a database named as a SQL file", [named, "--from", sql]],
+    ["a database that exists", [file, "--from", sql]],
+    ["an empty file that exists", [empty, "--from", sql]],
+    ["SQL that fails", [other, "--from", tempSql(`${seed} INSERT INTO nope VALUES (1);`)]],
+    ["no resource", [other, "--from", tempSql("CREATE TABLE tags (id INT PRIMARY KEY);")]],
+    ["a folder that does not exist", [path.join(dir, "nope", "db.sqlite"), "--from", sql]],
+  ];
+  for (const [name, args] of refused) {
+    assert.equal(await run(["create", ...args]), 1, name);
+  }
+  assert.deepEqual([existsSync(other), existsSync(named)], [false, false]);
 });

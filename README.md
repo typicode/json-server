@@ -177,14 +177,14 @@ JSON Server reports mistakes in your SQL with the line number (`seed.sql:12: …
 
 ### Keep the data
 
-To convert `seed.sql` to a database file, use `sqlite3` and pass the database to JSON Server:
+Create a database from `seed.sql` and pass it to JSON Server:
 
 ```bash
-sqlite3 db.sqlite < seed.sql
+npx json-server@next create db.sqlite --from seed.sql
 npx json-server@next db.sqlite
 ```
 
-The database holds the schema and the data, so `seed.sql` is no longer read.
+The database holds the schema and the data, so `seed.sql` is no longer read. `create` never replaces a file (remove `db.sqlite` first to make it again).
 
 You can change the database with any SQLite tool (`ALTER TABLE …`) and JSON Server follows at the next request, without a restart.
 
@@ -192,7 +192,8 @@ You can change the database with any SQLite tool (`ALTER TABLE …`) and JSON Se
 
 ```
 json-server <seed.sql | db.sqlite> [--port 3000] [--host 127.0.0.1] [--quiet]
-json-server types <seed.sql | db.sqlite>   # print the TypeScript types of your resources
+json-server types <seed.sql | db.sqlite>           # print the TypeScript types of your resources
+json-server create <db.sqlite> --from <seed.sql>   # make a database from your SQL file
 ```
 
 Use `types` when you write TypeScript [in a Hono app](#use-it-in-a-hono-app) so `store` knows your resources and their rows. Run it again after a schema change.
