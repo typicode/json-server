@@ -89,7 +89,7 @@ curl http://localhost:3000/posts/1
 }
 ```
 
-Run `json-server --help` for a list of options
+Run `npx json-server --help` for a list of options.
 
 ## Sponsors ✨
 
