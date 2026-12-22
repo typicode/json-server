@@ -91,6 +91,12 @@ curl http://localhost:3000/posts/1
 
 Run `json-server --help` for a list of options
 
+### Saving changes
+
+In v1, successful `POST`, `PUT`, `PATCH` and `DELETE` requests write changes to the database file before responding, so the changes survive a restart.
+
+JSON Server watches the file by default (except when `NODE_ENV=production`), so you can omit the `--watch` option. When an external edit is detected, JSON Server reloads the whole database. If your editor still has an older copy of the file open, saving it can overwrite changes made through the API. Reopen the latest copy before editing it manually and avoid API writes while editing. If your edit is not picked up, restart the server to read the saved file.
+
 ## Sponsors ✨
 
 ### Gold
