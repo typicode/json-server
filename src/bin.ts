@@ -8,7 +8,7 @@ import { watch } from "chokidar";
 import JSON5 from "json5";
 import { Low } from "lowdb";
 import type { Adapter } from "lowdb";
-import { DataFile, JSONFile } from "lowdb/node";
+import { DataFile } from "lowdb/node";
 import type { PackageJson } from "type-fest";
 
 import { fileURLToPath } from "node:url";
@@ -16,6 +16,7 @@ import { NormalizedAdapter } from "./adapters/normalized-adapter.ts";
 import type { RawData } from "./adapters/normalized-adapter.ts";
 import { Observer } from "./adapters/observer.ts";
 import { createApp } from "./app.ts";
+import { parseJSON } from "./parse-json.ts";
 import type { Data } from "./service.ts";
 
 function help() {
@@ -132,7 +133,10 @@ if (extname(file) === ".json5") {
     stringify: JSON5.stringify,
   });
 } else {
-  adapter = new JSONFile<RawData>(file);
+  adapter = new DataFile<RawData>(file, {
+    parse: parseJSON<RawData>,
+    stringify: (data) => JSON.stringify(data, null, 2),
+  });
 }
 const observer = new Observer(new NormalizedAdapter(adapter));
 
