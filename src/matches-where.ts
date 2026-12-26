@@ -21,6 +21,17 @@ function getKnownOperators(value: unknown): WhereOperator[] {
   return ops
 }
 
+function matchesScalar(field: unknown, target: unknown): boolean {
+  if (field === target) return true
+  if (typeof field === 'string' && (typeof target === 'number' || typeof target === 'boolean')) {
+    return field === String(target)
+  }
+  if (typeof target === 'string' && (typeof field === 'number' || typeof field === 'boolean')) {
+    return String(field) === target
+  }
+  return false
+}
+
 export function matchesWhere(obj: JsonObject, where: JsonObject): boolean {
   for (const [key, value] of Object.entries(where)) {
     if (key === 'or') {
@@ -51,11 +62,11 @@ export function matchesWhere(obj: JsonObject, where: JsonObject): boolean {
         if (knownOps.includes('lte') && !((field as any) <= (op.lte as any))) return false
         if (knownOps.includes('gt') && !((field as any) > (op.gt as any))) return false
         if (knownOps.includes('gte') && !((field as any) >= (op.gte as any))) return false
-        if (knownOps.includes('eq') && !((field as any) === (op.eq as any))) return false
-        if (knownOps.includes('ne') && !((field as any) !== (op.ne as any))) return false
+        if (knownOps.includes('eq') && !matchesScalar(field, op.eq)) return false
+        if (knownOps.includes('ne') && matchesScalar(field, op.ne)) return false
         if (knownOps.includes('in')) {
           const inValues = Array.isArray(op.in) ? op.in : [op.in]
-          if (!inValues.some((v) => (field as any) === (v as any))) return false
+          if (!inValues.some((v) => matchesScalar(field, v))) return false
         }
         if (knownOps.includes('contains')) {
           if (typeof field !== 'string') return false

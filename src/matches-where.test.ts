@@ -6,7 +6,7 @@ import type { JsonObject } from 'type-fest'
 import { matchesWhere } from './matches-where.ts'
 
 await test('matchesWhere', async (t) => {
-  const obj: JsonObject = { a: 10, b: 20, c: 'x', nested: { a: 10, b: 20 } }
+  const obj: JsonObject = { a: 10, b: 20, c: 'x', d: '1', nested: { a: 10, b: 20 } }
   const cases: [JsonObject, boolean][] = [
     [{ a: { eq: 10 } }, true],
     [{ a: { eq: 11 } }, false],
@@ -53,6 +53,16 @@ await test('matchesWhere', async (t) => {
     [{ c: { endsWith: 'z' } }, false],
     [{ a: { endsWith: '1' } }, false],
     [{ c: { endsWith: 1 } }, false],
+    // scalar string/number equivalence
+    [{ a: { eq: '10' } }, true],
+    [{ a: { eq: '010' } }, false],
+    [{ d: { eq: 1 } }, true],
+    [{ d: { eq: '1' } }, true],
+    [{ d: { eq: '01' } }, false],
+    [{ d: { ne: 1 } }, false],
+    [{ d: { ne: 2 } }, true],
+    [{ d: { in: [1, 2] } }, true],
+    [{ d: { in: [2, 3] } }, false],
   ]
 
   for (const [query, expected] of cases) {
@@ -60,4 +70,15 @@ await test('matchesWhere', async (t) => {
       assert.equal(matchesWhere(obj, query), expected)
     })
   }
+
+  await t.test('matches string scalars against numeric and boolean queries', () => {
+    const item: JsonObject = { id: '1', active: true, sku: '00123' }
+    assert.equal(matchesWhere(item, { id: { eq: 1 } }), true)
+    assert.equal(matchesWhere(item, { id: { eq: '01' } }), false)
+    assert.equal(matchesWhere(item, { id: { ne: 1 } }), false)
+    assert.equal(matchesWhere(item, { id: { in: [1, 2] } }), true)
+    assert.equal(matchesWhere(item, { active: { eq: 'true' } }), true)
+    assert.equal(matchesWhere(item, { sku: { eq: '00123' } }), true)
+    assert.equal(matchesWhere(item, { sku: { eq: 123 } }), false)
+  })
 })
