@@ -30,7 +30,10 @@ export class Observer<T> {
 
   async write(arg: T) {
     this.onWriteStart()
-    await this.#adapter.write(arg)
-    this.onWriteEnd()
+    try {
+      await this.#adapter.write(arg)
+    } finally {
+      this.onWriteEnd()
+    }
   }
 }
