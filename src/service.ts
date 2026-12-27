@@ -22,8 +22,8 @@ function ensureArray(arg: string | string[] = []): string[] {
 
 function embed(db: Low<Data>, name: string, item: Item, related: string): Item {
   if (inflection.singularize(related) === related) {
-    const relatedData = db.data[inflection.pluralize(related)] as Item[]
-    if (!relatedData) {
+    const relatedData = db.data[inflection.pluralize(related)]
+    if (!Array.isArray(relatedData)) {
       return item
     }
     const foreignKey = `${related}Id`
@@ -32,9 +32,9 @@ function embed(db: Low<Data>, name: string, item: Item, related: string): Item {
     })
     return { ...item, [related]: relatedItem }
   }
-  const relatedData: Item[] = db.data[related] as Item[]
+  const relatedData = db.data[related]
 
-  if (!relatedData) {
+  if (!Array.isArray(relatedData)) {
     return item
   }
 

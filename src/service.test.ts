@@ -70,6 +70,13 @@ await test('findById', () => {
   }
 })
 
+await test('ignore object resources when embedding relations', () => {
+  db.data['settings'] = { theme: 'dark' }
+
+  assert.deepEqual(service.findById(POSTS, '1', { _embed: 'setting' }), post1)
+  assert.deepEqual(service.find(POSTS, { where: {}, embed: 'settings' }), [post1, post2, post3])
+})
+
 await test('find', async (t) => {
   const whereFromPayload = JSON.parse('{"author":{"name":{"eq":"bar"}}}') as JsonObject
 
