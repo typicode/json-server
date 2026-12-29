@@ -34,7 +34,7 @@ Options:
 function args(): {
   file: string;
   port: number;
-  host: string;
+  host: string | undefined;
   static: string[];
 } {
   try {
@@ -48,7 +48,6 @@ function args(): {
         host: {
           type: "string",
           short: "h",
-          default: process.env["HOST"] ?? "localhost",
         },
         static: {
           type: "string",
@@ -98,7 +97,7 @@ function args(): {
     return {
       file: positionals[0] ?? "",
       port: parseInt(values.port as string),
-      host: values.host as string,
+      host: values.host ?? process.env["HOST"],
       static: values.static as string[],
     };
   } catch (e) {
@@ -141,6 +140,7 @@ await db.read();
 
 // Create app
 const app = createApp(db, { logger: false, static: staticArr });
+const displayHost = host ?? "localhost";
 
 function logRoutes(data: Data) {
   console.log(chalk.bold("Endpoints:"));
@@ -150,7 +150,7 @@ function logRoutes(data: Data) {
   }
   console.log(
     Object.keys(data)
-      .map((key) => `${chalk.gray(`http://${host}:${port}/`)}${chalk.blue(key)}`)
+      .map((key) => `${chalk.gray(`http://${displayHost}:${port}/`)}${chalk.blue(key)}`)
       .join("\n"),
   );
 }
@@ -162,7 +162,7 @@ function randomItem(items: string[]): string {
   return items.at(index) ?? "";
 }
 
-app.listen(port, () => {
+function onListen() {
   console.log(
     [
       chalk.bold(`JSON Server started on PORT :${port}`),
@@ -172,7 +172,7 @@ app.listen(port, () => {
       chalk.magenta(randomItem(kaomojis)),
       "",
       chalk.bold("Index:"),
-      chalk.gray(`http://localhost:${port}/`),
+      chalk.gray(`http://${displayHost}:${port}/`),
       "",
       chalk.bold("Static files:"),
       chalk.gray("Serving ./public directory if it exists"),
@@ -180,7 +180,9 @@ app.listen(port, () => {
     ].join("\n"),
   );
   logRoutes(db.data);
-});
+}
+
+app.listen(port, onListen, host);
 
 // Watch file for changes
 if (process.env["NODE_ENV"] !== "production") {
