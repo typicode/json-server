@@ -96,6 +96,36 @@ await test('paginate', async (t) => {
         data: [1],
       },
     },
+    {
+      name: 'perPage=0.5 -> clamp perPage to 1',
+      items: [1, 2, 3],
+      page: 2,
+      perPage: 0.5,
+      expected: {
+        first: 1,
+        prev: 1,
+        next: 3,
+        last: 3,
+        pages: 3,
+        items: 3,
+        data: [2],
+      },
+    },
+    {
+      name: 'items=[] perPage=0.5 -> stable empty pagination',
+      items: [],
+      page: 1,
+      perPage: 0.5,
+      expected: {
+        first: 1,
+        prev: null,
+        next: null,
+        last: 1,
+        pages: 1,
+        items: 0,
+        data: [],
+      },
+    },
   ]
 
   for (const tc of cases) {

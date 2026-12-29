@@ -10,7 +10,7 @@ export type PaginationResult<T> = {
 
 export function paginate<T>(items: T[], page: number, perPage: number): PaginationResult<T> {
   const totalItems = items.length
-  const safePerPage = Number.isFinite(perPage) && perPage > 0 ? Math.floor(perPage) : 1
+  const safePerPage = Number.isFinite(perPage) && perPage >= 1 ? Math.floor(perPage) : 1
   const pages = Math.max(1, Math.ceil(totalItems / safePerPage))
 
   // Ensure page is within the valid range
