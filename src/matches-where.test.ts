@@ -55,6 +55,13 @@ await test('matchesWhere', async (t) => {
     [{ c: { endsWith: 1 } }, false],
   ]
 
+  await t.test('or as a field name in localized labels', () => {
+    const item = { labels: { or: 'ଘର' } }
+    assert.equal(matchesWhere(item, { labels: { or: { eq: 'ଘର' } } }), true)
+    assert.equal(matchesWhere(item, { labels: { or: { eq: 'Home' } } }), false)
+    assert.equal(matchesWhere(item, { or: {} }), false)
+  })
+
   for (const [query, expected] of cases) {
     await t.test(JSON.stringify(query), () => {
       assert.equal(matchesWhere(obj, query), expected)

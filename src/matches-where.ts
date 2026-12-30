@@ -23,7 +23,9 @@ function getKnownOperators(value: unknown): WhereOperator[] {
 
 export function matchesWhere(obj: JsonObject, where: JsonObject): boolean {
   for (const [key, value] of Object.entries(where)) {
-    if (key === 'or') {
+    const knownOps = getKnownOperators(value)
+    // An operator object targets a field named "or", not a logical disjunction.
+    if (key === 'or' && knownOps.length === 0) {
       if (!Array.isArray(value) || value.length === 0) return false
 
       let matched = false
@@ -41,8 +43,6 @@ export function matchesWhere(obj: JsonObject, where: JsonObject): boolean {
     const field = (obj as Record<string, unknown>)[key]
 
     if (isJSONObject(value)) {
-      const knownOps = getKnownOperators(value)
-
       if (knownOps.length > 0) {
         if (field === undefined) return false
 
