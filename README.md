@@ -260,6 +260,9 @@ If you are upgrading from json-server v0.x, note these behavioral changes:
 
 - **ID handling:** `id` is always a string and will be auto-generated if not provided
 - **Pagination:** Use `_per_page` with `_page` instead of the deprecated `_limit` parameter
+- **Sorting:** Remove `_order` and prefix each descending field in `_sort` with `-`. Fields without a prefix sort in ascending order.
+  - `_sort=views&_order=desc` becomes `_sort=-views`
+  - `_sort=author.name,views&_order=asc,desc` becomes `_sort=author.name,-views`
 - **Relationships:** Use `_embed` instead of `_expand` for including related resources
 - **Request delays:** Use browser DevTools (Network tab > throttling) instead of the removed `--delay` CLI option
 
