@@ -142,6 +142,8 @@ await db.read();
 // Create app
 const app = createApp(db, { logger: false, static: staticArr });
 
+let listeningPort = port;
+
 function logRoutes(data: Data) {
   console.log(chalk.bold("Endpoints:"));
   if (Object.keys(data).length === 0) {
@@ -150,7 +152,7 @@ function logRoutes(data: Data) {
   }
   console.log(
     Object.keys(data)
-      .map((key) => `${chalk.gray(`http://${host}:${port}/`)}${chalk.blue(key)}`)
+      .map((key) => `${chalk.gray(`http://${host}:${listeningPort}/`)}${chalk.blue(key)}`)
       .join("\n"),
   );
 }
@@ -162,17 +164,22 @@ function randomItem(items: string[]): string {
   return items.at(index) ?? "";
 }
 
-app.listen(port, () => {
+const server = app.listen(port, () => {
+  const address = server.address();
+  if (address && typeof address !== "string") {
+    listeningPort = address.port;
+  }
+
   console.log(
     [
-      chalk.bold(`JSON Server started on PORT :${port}`),
+      chalk.bold(`JSON Server started on PORT :${listeningPort}`),
       chalk.gray("Press CTRL-C to stop"),
       chalk.gray(`Watching ${file}...`),
       "",
       chalk.magenta(randomItem(kaomojis)),
       "",
       chalk.bold("Index:"),
-      chalk.gray(`http://localhost:${port}/`),
+      chalk.gray(`http://localhost:${listeningPort}/`),
       "",
       chalk.bold("Static files:"),
       chalk.gray("Serving ./public directory if it exists"),
