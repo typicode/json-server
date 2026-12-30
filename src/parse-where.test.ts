@@ -113,6 +113,24 @@ await test('parseWhere', async (t) => {
         title: { endsWith: 'rld' },
       },
     ],
+    [
+      'code:startsWith=001',
+      {
+        code: { startsWith: '001' },
+      },
+    ],
+    [
+      'version:endsWith=1.00',
+      {
+        version: { endsWith: '1.00' },
+      },
+    ],
+    [
+      'title:contains=1e3',
+      {
+        title: { contains: '1e3' },
+      },
+    ],
   ]
 
   for (const [query, expected] of cases) {
