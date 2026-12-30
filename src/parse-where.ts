@@ -30,6 +30,11 @@ function splitKey(key: string): { path: string; op: WhereOperator | null } {
 
 function setPathOp(root: JsonObject, path: string, op: WhereOperator, value: string): void {
   const fullPath = `${path}.${op}`
+  if (op === 'contains' || op === 'startsWith' || op === 'endsWith') {
+    setProperty(root, fullPath, value)
+    return
+  }
+
   if (op === 'in') {
     setProperty(
       root,
