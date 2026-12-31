@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -99,7 +100,9 @@ export function createApp(db: Low<Data>, options: AppOptions = {}) {
   const app = new App()
 
   // Static files
-  app.use(sirv('public', { dev: !isProduction }))
+  if (!isProduction || existsSync('public')) {
+    app.use(sirv('public', { dev: !isProduction }))
+  }
   options.static
     ?.map((path) => (isAbsolute(path) ? path : join(process.cwd(), path)))
     .forEach((dir) => app.use(sirv(dir, { dev: !isProduction })))
