@@ -4,6 +4,7 @@ import test from 'node:test'
 import type { JsonObject } from 'type-fest'
 
 import { matchesWhere } from './matches-where.ts'
+import { parseWhere } from './parse-where.ts'
 
 await test('matchesWhere', async (t) => {
   const obj: JsonObject = { a: 10, b: 20, c: 'x', nested: { a: 10, b: 20 } }
@@ -58,6 +59,34 @@ await test('matchesWhere', async (t) => {
   for (const [query, expected] of cases) {
     await t.test(JSON.stringify(query), () => {
       assert.equal(matchesWhere(obj, query), expected)
+    })
+  }
+})
+
+await test('nested fields named like operators (#1809)', async (t) => {
+  const rows: JsonObject[] = [
+    { id: 'a', byState: { ca: 12, in: 12, ne: 12 } },
+    { id: 'b', byState: { ca: 2, in: 2, ne: 2 } },
+  ]
+  const ids = (query: string) =>
+    rows.filter((row) => matchesWhere(row, parseWhere(query))).map((row) => row['id'])
+
+  const cases: [string, string[]][] = [
+    ['byState.ca:gt=10', ['a']],
+    ['byState.in:gt=10', ['a']],
+    ['byState.ne:gt=10', ['a']],
+    ['byState.in=12', ['a']],
+    ['byState.ne=12', ['a']],
+    ['byState.in:in=12', ['a']],
+    ['byState.ne:ne=12', ['b']],
+    // Real operators still apply
+    ['id:in=a', ['a']],
+    ['id:ne=a', ['b']],
+  ]
+
+  for (const [query, expected] of cases) {
+    await t.test(query, () => {
+      assert.deepEqual(ids(query), expected)
     })
   }
 })

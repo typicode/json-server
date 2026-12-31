@@ -14,6 +14,10 @@ function getKnownOperators(value: unknown): WhereOperator[] {
   const ops: WhereOperator[] = []
   for (const op of WHERE_OPERATORS) {
     if (op in value) {
+      // A nested field can share its name with an operator (e.g. `byState.in`).
+      // parseWhere always stores operator operands as scalars (or an array for `in`),
+      // so a plain object here is a nested condition, not an operator operand.
+      if (isJSONObject((value as Record<string, unknown>)[op])) continue
       ops.push(op)
     }
   }
