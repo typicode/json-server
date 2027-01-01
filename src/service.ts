@@ -86,7 +86,7 @@ export class Service {
   }
 
   #get(name: string): Item[] | Item | undefined {
-    return this.#db.data[name]
+    return Object.hasOwn(this.#db.data, name) ? this.#db.data[name] : undefined
   }
 
   has(name: string): boolean {

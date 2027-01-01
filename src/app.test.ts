@@ -55,6 +55,9 @@ await test('createApp', async (t) => {
   const NOT_FOUND = '/not-found'
   const OBJECT = '/object'
   const OBJECT_1 = '/object/1'
+  const PROTOTYPE_CONSTRUCTOR = '/constructor'
+  const PROTOTYPE_TO_STRING = '/toString'
+  const PROTOTYPE_HAS_OWN_PROPERTY = '/hasOwnProperty'
 
   const arr: Test[] = [
     // Static
@@ -75,6 +78,9 @@ await test('createApp', async (t) => {
     { method: 'GET', url: POST_COMMENTS, statusCode: 200 },
     { method: 'GET', url: OBJECT, statusCode: 200 },
     { method: 'GET', url: OBJECT_1, statusCode: 404 },
+    { method: 'GET', url: PROTOTYPE_CONSTRUCTOR, statusCode: 404 },
+    { method: 'GET', url: PROTOTYPE_TO_STRING, statusCode: 404 },
+    { method: 'GET', url: PROTOTYPE_HAS_OWN_PROPERTY, statusCode: 404 },
     { method: 'GET', url: NOT_FOUND, statusCode: 404 },
 
     { method: 'POST', url: POSTS, statusCode: 201 },
@@ -89,6 +95,7 @@ await test('createApp', async (t) => {
     { method: 'PUT', url: OBJECT, statusCode: 200 },
     { method: 'PUT', url: OBJECT_1, statusCode: 404 },
     { method: 'PUT', url: POST_NOT_FOUND, statusCode: 404 },
+    { method: 'PUT', url: PROTOTYPE_TO_STRING, statusCode: 404 },
     { method: 'PUT', url: NOT_FOUND, statusCode: 404 },
 
     { method: 'PATCH', url: POSTS, statusCode: 404 },
@@ -96,6 +103,7 @@ await test('createApp', async (t) => {
     { method: 'PATCH', url: OBJECT, statusCode: 200 },
     { method: 'PATCH', url: OBJECT_1, statusCode: 404 },
     { method: 'PATCH', url: POST_NOT_FOUND, statusCode: 404 },
+    { method: 'PATCH', url: PROTOTYPE_CONSTRUCTOR, statusCode: 404 },
     { method: 'PATCH', url: NOT_FOUND, statusCode: 404 },
 
     { method: 'DELETE', url: POSTS, statusCode: 404 },
@@ -122,6 +130,11 @@ await test('createApp', async (t) => {
       }
     })
   }
+
+  await t.test('ignores inherited Object.prototype resource names', () => {
+    assert.equal(Object.hasOwn(db.data, 'toString'), false)
+    assert.equal(Object.hasOwn(db.data, 'constructor'), false)
+  })
 
   await t.test('GET /posts?_where=... uses JSON query', async () => {
     // Reset data since previous tests may have modified it
