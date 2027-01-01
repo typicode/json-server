@@ -159,6 +159,23 @@ await test('patchById', async () => {
 })
 
 await test('destroy', async (t) => {
+  await t.test('matches numeric foreign keys against normalized ids', async () => {
+    db.data[COMMENTS] = [
+      { id: 'a', postId: 1 },
+      { id: 'b', postId: '01' },
+      { id: 'c', postId: 2 },
+    ]
+    db.data['likes'] = [{ id: 'd', postId: 1 }]
+
+    await service.destroyById(POSTS, '1', COMMENTS)
+
+    assert.deepEqual(db.data[COMMENTS], [
+      { id: 'b', postId: '01' },
+      { id: 'c', postId: 2 },
+    ])
+    assert.deepEqual(db.data['likes'], [{ id: 'd', postId: null }])
+  })
+
   await t.test('nullifies foreign keys', async () => {
     const prevLength = Number(db.data?.[POSTS]?.length) || 0
     await service.destroyById(POSTS, post1.id)

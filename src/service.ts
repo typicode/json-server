@@ -56,7 +56,8 @@ function nullifyForeignKey(db: Low<Data>, name: string, id: string) {
     // Nullify
     if (Array.isArray(items)) {
       items.forEach((item) => {
-        if (item[foreignKey] === id) {
+        const value = item[foreignKey]
+        if (value === id || (typeof value === 'number' && value.toString() === id)) {
           item[foreignKey] = null
         }
       })
