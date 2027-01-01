@@ -99,6 +99,15 @@ await test('find', async (t) => {
   }
 })
 
+await test('ignores inherited Object.prototype resource names', async () => {
+  for (const name of ['constructor', 'toString', 'hasOwnProperty']) {
+    assert.equal(service.find(name, { where: {} }), undefined)
+    assert.equal(service.findById(name, '1', {}), undefined)
+    assert.equal(await service.update(name, { f1: 'bar' }), undefined)
+    assert.equal(await service.patch(name, { f1: 'bar' }), undefined)
+  }
+})
+
 await test('create', async () => {
   const post = { title: 'new post' }
   let res = await service.create(POSTS, post)
