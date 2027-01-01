@@ -29,6 +29,7 @@ writeFileSync(join(tmpDir, file), 'utf-8')
 const db = new Low<Data>(new Memory<Data>(), {})
 db.data = {
   posts: [{ id: '1', title: 'foo' }],
+  'C#': [{ id: '1', title: 'C#' }],
   comments: [{ id: '1', postId: '1' }],
   object: { f1: 'foo' },
 }
@@ -44,6 +45,15 @@ await new Promise<void>((resolve, reject) => {
 })
 
 await test('createApp', async (t) => {
+  await t.test('resource links keep the full name in the path', async () => {
+    const home = await fetch(`http://localhost:${port}/`)
+    const html = await home.text()
+    const href = html.match(/href="([^"]+)"[^>]*>\s*<span>\/C#<\/span>/)?.[1]
+    assert.equal(href, '/C%23')
+    const response = await fetch(new URL(href, home.url))
+    assert.deepEqual(await response.json(), db.data['C#'])
+  })
+
   // URLs
   const POSTS = '/posts'
   const POSTS_WITH_COMMENTS = '/posts?_embed=comments'
@@ -127,6 +137,7 @@ await test('createApp', async (t) => {
     // Reset data since previous tests may have modified it
     db.data = {
       posts: [{ id: '1', title: 'foo' }],
+      'C#': [{ id: '1', title: 'C#' }],
       comments: [{ id: '1', postId: '1' }],
       object: { f1: 'foo' },
     }
