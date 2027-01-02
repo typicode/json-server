@@ -10,6 +10,7 @@ export type RawData = Record<string, Item[] | Item | string | undefined> & {
 
 export class NormalizedAdapter implements Adapter<Data> {
   #adapter: Adapter<RawData>
+  #schema = DEFAULT_SCHEMA_PATH
 
   constructor(adapter: Adapter<RawData>) {
     this.#adapter = adapter
@@ -22,6 +23,7 @@ export class NormalizedAdapter implements Adapter<Data> {
       return null
     }
 
+    const schema = data.$schema
     delete data['$schema']
 
     for (const value of Object.values(data)) {
@@ -38,10 +40,11 @@ export class NormalizedAdapter implements Adapter<Data> {
       }
     }
 
+    this.#schema = typeof schema === 'string' ? schema : DEFAULT_SCHEMA_PATH
     return data as Data
   }
 
   async write(data: Data): Promise<void> {
-    await this.#adapter.write({ ...data, $schema: DEFAULT_SCHEMA_PATH })
+    await this.#adapter.write({ ...data, $schema: this.#schema })
   }
 }
